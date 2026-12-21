@@ -1,6 +1,6 @@
 //! An editor's changes, gathered into batches, and the text they fold into.
 
-use pod_tools::notes::{Change, CharId, NoteRef, Step, Style, Text, Typing};
+use pod_tools::notes::{BatchId, Change, CharId, NoteRef, Step, Style, Text, Typing};
 
 fn typed(typing: &mut Typing, shown: &Text, after: NoteRef, text: &str) {
     typing.change(
@@ -116,4 +116,32 @@ fn a_replacement_deletes_and_inserts() {
     let second = typing.take(2).unwrap();
     assert_eq!(Text::fold([&first, &second]).as_string(), "cut");
     assert_eq!(Text::fold([&second, &first]).as_string(), "cut");
+}
+
+/// An editor's whole new text becomes one replace of what changed: the middle of the old text
+/// deleted and the new middle put after the character before it, in that character's style.
+#[test]
+fn a_new_text_becomes_one_replace_of_what_changed() {
+    let mut typing = Typing::default();
+    let empty = Text::default();
+    let start = Change::between(&empty, "Hello world").expect("a change");
+    typing.change(&empty, &start, BatchId::random);
+    let first = typing.take(1).expect("a batch");
+    let shown = Text::fold([&first]);
+    assert_eq!(shown.as_string(), "Hello world");
+    assert_eq!(Change::between(&shown, "Hello world"), None);
+
+    assert_eq!(
+        Change::between(&shown, "Hello brave new world"),
+        Some(Change::Replace {
+            deleted: Vec::new(),
+            after: NoteRef::Char(shown.chars[5].id),
+            runs: vec![("brave new ".to_owned(), Style::PLAIN)],
+        })
+    );
+
+    let shorter = Change::between(&shown, "Help world").expect("a change");
+    typing.change(&shown, &shorter, BatchId::random);
+    let second = typing.take(2).expect("a batch");
+    assert_eq!(Text::fold([&first, &second]).as_string(), "Help world");
 }

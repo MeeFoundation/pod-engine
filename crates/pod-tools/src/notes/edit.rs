@@ -25,6 +25,45 @@ pub enum Change {
     Restyle(Vec<(CharId, Style)>),
 }
 
+impl Change {
+    /// The change that turns `shown` into `text`: one replace of what lies between their common
+    /// start and their common end, the text put in styled as the character before it. `None`
+    /// where the two read the same.
+    pub fn between(shown: &Text, text: &str) -> Option<Self> {
+        let old: Vec<char> = shown.chars.iter().map(|c| c.scalar).collect();
+        let new: Vec<char> = text.chars().collect();
+        if old == new {
+            return None;
+        }
+        let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+        let end = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take(old.len().min(new.len()) - start)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let before = start.checked_sub(1).and_then(|i| shown.chars.get(i));
+        let deleted = shown
+            .chars
+            .get(start..old.len() - end)
+            .unwrap_or_default()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        let put: String = new
+            .get(start..new.len() - end)
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        Some(Self::Replace {
+            deleted,
+            after: before.map_or(NoteRef::Start, |c| NoteRef::Char(c.id)),
+            runs: vec![(put, before.map_or(Style::PLAIN, |c| c.style))],
+        })
+    }
+}
+
 /// The batch being typed in one note, and the Lamport clock its steps take.
 #[derive(Debug, Clone, Default)]
 pub struct Typing {

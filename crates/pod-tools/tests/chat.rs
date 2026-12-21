@@ -1,0 +1,166 @@
+//! Chat in a real pod: messages one member sends, read by another from their own graph.
+
+mod common;
+
+use std::sync::Arc;
+
+use anyhow::{ensure, Result};
+use common::{PodRecords, TwoMembers};
+use graph_query_engine::{Graph, Ontology};
+use pod_tools::chat::{
+    self, encode_header, encode_message, Chat, ChatError, Header, MessageId, Posted,
+};
+use pod_tools::{key_of, RecordKind, Records as _};
+use test_utils::eventually;
+
+const REGISTRY: &str = include_str!("../../graph-query-engine/tests/fixtures/mee-registry.json");
+const HOST_TYPES: &str = include_str!("fixtures/host-types.json");
+const MESSAGE: &str = "tools:Message:v1";
+
+struct Device {
+    graph: Arc<Graph>,
+    _dir: tempfile::TempDir,
+}
+
+impl Device {
+    fn new() -> Result<Self> {
+        let dir = tempfile::tempdir()?;
+        let graph = Arc::new(Graph::open(
+            dir.path(),
+            &Ontology::layered(&[REGISTRY, HOST_TYPES])?,
+        )?);
+        chat::register(&graph, MESSAGE)?;
+        Ok(Self { graph, _dir: dir })
+    }
+
+    fn chat<'a>(&self, records: &'a PodRecords<'a>) -> Chat<'a, PodRecords<'a>> {
+        Chat::new(
+            records,
+            self.graph.clone(),
+            records.pod.to_string(),
+            MESSAGE,
+        )
+    }
+}
+
+fn texts(window: &chat::Window) -> Vec<&str> {
+    window.messages.iter().map(|m| m.text.as_str()).collect()
+}
+
+/// A message one member sends is read by the other from their own graph, once it arrives and
+/// their chat catches up, under the sender's name; until then the other's graph holds none.
+/// Denied: a member appending into another member's chat document writes under their own name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_one_member_sends_is_read_by_the_other_from_their_graph() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
+    let (alices, bobs) = (Device::new()?, Device::new()?);
+    let (alice, bob) = (alices.chat(&alices_records), bobs.chat(&bobs_records));
+
+    let sent = alice.send("Ginger had her pill", None, 1_000).await?;
+    assert_eq!(sent.author, pod.owner.to_string());
+    assert_eq!(texts(&alice.window(10, 0)?), ["Ginger had her pill"]);
+    // Read from the graph: Bob's holds nothing before his chat catches up.
+    assert_eq!(bob.window(10, 0)?.total, 0);
+
+    let arrived = eventually(|| async {
+        bob.catch_up().await?;
+        Ok(bob.window(10, 0)?.total == 1)
+    })
+    .await?;
+    ensure!(arrived, "Bob never read Alice's message");
+    let read = bob.window(10, 0)?;
+    assert_eq!(read.messages, std::slice::from_ref(&sent));
+
+    let reply_to = MessageId::parse(&sent.id).expect("a message id");
+    let answer = bob.send("Thanks!", Some(reply_to), 2_000).await?;
+    // Paired denial: Bob's message, in Alice's document, is Bob's.
+    assert_eq!(answer.chat, sent.chat);
+    assert_eq!(answer.author, pod.member.to_string());
+    assert_eq!(answer.reply_to.as_deref(), Some(sent.id.as_str()));
+    let both = eventually(|| async {
+        alice.catch_up().await?;
+        Ok(alice.window(10, 0)?.total == 2)
+    })
+    .await?;
+    ensure!(both, "Alice never read Bob's answer");
+    assert_eq!(
+        texts(&alice.window(10, 0)?),
+        ["Ginger had her pill", "Thanks!"]
+    );
+    Ok(())
+}
+
+/// Two members who each start the chat before seeing the other's read one chat: both
+/// documents' messages, in the order of their writers' clocks.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_chats_started_at_once_read_as_one() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
+    let (alices, bobs) = (Device::new()?, Device::new()?);
+    for (records, text, at) in [
+        (&alices_records, "from Alice", 2_000),
+        (&bobs_records, "from Bob", 1_000),
+    ] {
+        let document = records
+            .place(
+                RecordKind::MergeableDocument,
+                &encode_header(&Header { at }),
+            )
+            .await?;
+        let message = Posted {
+            id: MessageId::random(),
+            at,
+            reply_to: None,
+            text: text.to_owned(),
+        };
+        records
+            .append(&document, &encode_message(&message).expect("a message"))
+            .await?;
+    }
+    for (device, records) in [(&alices, &alices_records), (&bobs, &bobs_records)] {
+        let chat = device.chat(records);
+        let merged = eventually(|| async {
+            chat.catch_up().await?;
+            Ok(texts(&chat.window(10, 0)?) == ["from Bob", "from Alice"])
+        })
+        .await?;
+        ensure!(merged, "the two chats never read as one");
+    }
+    Ok(())
+}
+
+/// A window holds the newest messages before its offset, oldest first, and the total; a blank
+/// message is not sent, and an operation off the format or a second header is shown as nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_window_reads_the_newest_messages_oldest_first() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new()?;
+    let alice = device.chat(&records);
+    for at in 1..=5 {
+        alice
+            .send(&format!("message {at}"), None, at * 1_000)
+            .await?;
+    }
+    assert!(matches!(
+        alice.send("  \n", None, 9_000).await,
+        Err(ChatError::Blank)
+    ));
+
+    let newest = alice.window(2, 0)?;
+    assert_eq!(texts(&newest), ["message 4", "message 5"]);
+    assert_eq!(newest.total, 5);
+    assert_eq!(texts(&alice.window(2, 2)?), ["message 2", "message 3"]);
+
+    let document = pod_tools::record_of(&newest.messages[0].chat, RecordKind::MergeableDocument)
+        .expect("a chat key");
+    assert_eq!(key_of(&document), newest.messages[0].chat);
+    records.append(&document, b"not a chat operation").await?;
+    records
+        .append(&document, &encode_header(&Header { at: 7_000 }))
+        .await?;
+    alice.catch_up().await?;
+    assert_eq!(alice.window(10, 0)?.total, 5);
+    Ok(())
+}

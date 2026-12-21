@@ -23,6 +23,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 
 use crate::records::{Records, RecordsError};
+use crate::reflect::{instant, key_of};
 use crate::MAX_ENTRY_PAYLOAD;
 
 /// Info's client kind in the graph: its zone holds its claims alone.
@@ -556,14 +557,7 @@ impl<'a, R: Records> Info<'a, R> {
 
 /// What a key's revision is: the record its claim stands on.
 fn revision(record: &RecordRef) -> String {
-    format!("{}/{}", record.member, record.id)
-}
-
-fn instant(at: u64) -> OffsetDateTime {
-    i128::from(at)
-        .checked_mul(1_000_000)
-        .and_then(|nanos| OffsetDateTime::from_unix_timestamp_nanos(nanos).ok())
-        .unwrap_or(OffsetDateTime::UNIX_EPOCH)
+    key_of(record)
 }
 
 fn short_id() -> String {
