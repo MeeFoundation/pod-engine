@@ -12,7 +12,9 @@ pub use record::{ClaimRecord, SubjectRecord, FORMAT};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
-use graph_query_engine::materialize::{About, KeyWrite, Node, Report, ToolOntology, ToolType};
+use graph_query_engine::materialize::{
+    About, KeyWrite, LeftOut, Node, Report, ToolOntology, ToolType,
+};
 use graph_query_engine::{
     check, Client, EntityQuery, Event, Graph, GraphError, Handle, Materializer, Materializing,
     ShapeNode, TypeId, TypeInfo,
@@ -27,7 +29,6 @@ use crate::access::DataAccess;
 use crate::materialize::{delivered, event, Newer, Pods, RECORDS_CHANGED};
 use crate::records::{Records, RecordsError};
 use crate::reflect::{instant, key_of};
-use crate::MAX_ENTRY_PAYLOAD;
 
 /// Info's client kind in the graph: its zone holds its claims alone.
 pub const KIND: &str = "info";
@@ -39,6 +40,8 @@ pub const VERSION: &str = "1.0.0";
 pub const CHANGED: &str = "info-changed";
 /// The largest value a claim carries, in bytes of its JSON.
 pub const MAX_VALUE: usize = 65_536;
+/// The largest record of a claim the graph takes: its value and what names it.
+const MAX_CLAIM: usize = MAX_VALUE + 4096;
 
 /// The types of the host's ontology Info uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,6 +288,7 @@ impl<'a, R: Records> Info<'a, R> {
     /// [`Info::catch_up`], and the count of claims a newer version wrote.
     async fn materialize(&self) -> Result<(Report, usize), InfoError> {
         let mut newer_claims = 0;
+        let mut oversized = Vec::new();
         let mut standing: BTreeMap<String, (RecordRef, ClaimRecord)> = BTreeMap::new();
         let data = DataAccess::new(self.records);
         for record in data.values().await? {
@@ -295,6 +299,20 @@ impl<'a, R: Records> Info<'a, R> {
                 newer_claims += usize::from(ClaimRecord::is_newer(&payload));
                 continue;
             };
+            // Another member's record is bounded here, whatever its writer checked.
+            if payload.len() > MAX_CLAIM || claim.value.to_string().len() > MAX_VALUE {
+                oversized.push(LeftOut {
+                    partition: self.partition.clone(),
+                    key: key_of(&record),
+                    node: String::new(),
+                    relation: None,
+                    reason: format!(
+                        "a claim of {} bytes is over what the graph takes",
+                        payload.len()
+                    ),
+                });
+                continue;
+            }
             let newer = standing
                 .get(&claim.claim_id)
                 .is_none_or(|(held, stored)| (claim.at, record) > (stored.at, *held));
@@ -305,6 +323,7 @@ impl<'a, R: Records> Info<'a, R> {
         let mut report = self.write_claims(&standing)?;
         let subjects = self.write_subjects(&standing)?;
         report.left_out.extend(subjects.left_out);
+        report.left_out.extend(oversized);
         Ok((report, newer_claims))
     }
 
@@ -469,9 +488,9 @@ impl<'a, R: Records> Info<'a, R> {
         let payload = stored
             .encode()
             .map_err(|e| InfoError::Refused(e.to_string()))?;
-        if payload.len() > MAX_ENTRY_PAYLOAD {
+        if payload.len() > MAX_CLAIM {
             return Err(InfoError::Refused(format!(
-                "a claim of {} bytes is over the {MAX_ENTRY_PAYLOAD} one record takes",
+                "a claim of {} bytes is over the {MAX_CLAIM} one claim takes",
                 payload.len()
             )));
         }

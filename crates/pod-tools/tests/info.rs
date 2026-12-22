@@ -7,7 +7,9 @@ use std::sync::Arc;
 use anyhow::{ensure, Result};
 use common::{PodRecords, TwoMembers};
 use graph_query_engine::{EntityQuery, Graph, Ontology};
-use pod_tools::info::{self, Form, Info, InfoError, Input, NewClaim, Types};
+use pod_tools::info::{
+    self, ClaimRecord, Form, Info, InfoError, Input, NewClaim, SubjectRecord, Types, FORMAT,
+};
 use pod_tools::PdnId;
 use pod_tools::{RecordKind, Records as _};
 use serde_json::{json, Value};
@@ -236,4 +238,36 @@ fn a_subject_is_found_by_the_name_a_person_says() {
     assert_eq!(info::subjects_about(&held, "Ginger"), ["node-s1"]);
     assert_eq!(info::subjects_about(&held, "Gi"), Vec::<String>::new());
     assert_eq!(info::subjects_about(&held, "Saffron"), Vec::<String>::new());
+}
+
+/// A claim over the bound that reaches the pod by another way than `make`, as a modified app
+/// would write it, is left out of the graph and reported; the claims beside it are read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_over_the_bound_is_left_out_of_the_graph() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let big = "a".repeat(info::MAX_VALUE);
+    for (id, brand) in [("small", "Clavamox"), ("big", big.as_str())] {
+        let stored = ClaimRecord {
+            format: FORMAT.to_owned(),
+            claim_id: id.to_owned(),
+            subject: SubjectRecord {
+                subject_id: "ginger".to_owned(),
+                display_name: "Ginger".to_owned(),
+                type_id: SUBJECT.to_owned(),
+            },
+            type_id: MEDICATION.to_owned(),
+            value: medication(brand),
+            at: 1,
+            device: None,
+        };
+        records.place(RecordKind::Claim, &stored.encode()?).await?;
+    }
+    let alice = device.info(&records)?;
+    let report = alice.catch_up().await?;
+    assert_eq!(report.left_out.len(), 1, "{report:?}");
+    assert_eq!(alice.find(None, None)?.len(), 1);
+    assert!(alice.get("big")?.is_none());
+    Ok(())
 }
