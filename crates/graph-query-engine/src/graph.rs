@@ -1,7 +1,7 @@
 //! The graph a library client opens in its directory: clients register and write into it, and
 //! readers query it through a [`Handle`] made for some of its partitions. It calls no client and
 //! reads no record. Spec: the materialization-interface, queries and storage capabilities of
-//! mia-docs' `graph-query-engine`.
+//! pod-docs' `graph-query-engine`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;

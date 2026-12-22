@@ -3,7 +3,7 @@
 //! handles fixed to the partitions they were made for ([`graph::Handle`]), and that keeps the graph
 //! and its vector indexes ([`vector::VectorIndex`]) in the directory its library client names
 //! ([`storage`]). `LadybugDB`, its query language and its schema stay behind these interfaces. Spec:
-//! mia-docs, `components/mee-pdn/graph-query-engine`.
+//! pod-docs, `components/mee-pdn/graph-query-engine`.
 
 pub mod conform;
 mod db;

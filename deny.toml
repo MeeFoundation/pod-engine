@@ -15,10 +15,8 @@ unmaintained = "workspace"
 # One advisory by its id, while its vulnerability reaches none of our builds
 # and its fix sits in the quarantine; the reason opens with the first day,
 # UTC, the entry no longer holds (scripts/check-deny-ignores.py,
-# code-practices/dependency-updates.md in mia-docs).
-ignore = [
-    { id = "RUSTSEC-2026-0675", reason = "until 2026-12-17: ecdsa 0.17.0 converts a prehash with the wrong bit window only for a curve whose order is not a whole number of bytes, in practice P-521; the tree's one ecdsa user is kerita-cesr through p256, whose order is byte-aligned and which the advisory names unaffected. The fix, 0.17.1, was published 2026-12-09 and clears the quarantine on 2026-12-16." },
-]
+# code-practices/dependency-updates.md in pod-docs).
+ignore = []
 
 [licenses]
 # Permissive-only. A crate offering a copyleft license beside a permissive

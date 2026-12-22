@@ -12,7 +12,7 @@ use std::{
 use anyhow::Result;
 use iroh::{endpoint::presets, protocol::Router, Endpoint, PublicKey, Watcher as _};
 use iroh_blobs::{store::mem::MemStore, BlobsProtocol};
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use pdn_store::{
     api::{AddrInfoOptions, Doc, DocsApi},
     net::{accept_session, connect_and_sync, refuse_session, AbortReason, ConnectError},

@@ -71,9 +71,7 @@ jobs:
           tools: just cargo-nextest
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       # The recipe builds the image itself, without the pull request job's
       # layer cache: a nightly can afford the cold build, and paying it here
@@ -91,7 +89,7 @@ jobs:
           retention-days: 14
 
   # The KERI crates against keripy at the commit their oracle pins: the corpora
-  # regenerated and kerita's own KELs folded in keripy, a difference from the
+  # regenerated and the KELs kerita and pdn-keri wrote folded in keripy, a difference from the
   # committed corpora failing the night, then the crates against the corpora.
   # The pin moves only by a change that commits the corpora regenerated with
   # it. Then each fuzz target for a fixed time, a crashing input kept.
@@ -120,15 +118,13 @@ jobs:
           tools: just cargo-nextest cargo-fuzz
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
-      - name: Regenerate the corpora and fold kerita's KELs in keripy
+      - name: Regenerate the corpora and fold the crates' KELs in keripy
         run: just keri-check
 
       - name: Check the crates against the corpora
-        run: just test -p kerita -p kerita-cesr
+        run: just test -p kerita -p kerita-cesr -p pdn-keri
 
       - name: Fuzz each target
         run: just keri-fuzz 600
@@ -166,9 +162,7 @@ jobs:
           tools: just cargo-nextest
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       # `--no-fail-fast` for the reason the Docker tests' hunt has it: an early
       # failure must not cancel the remaining repeats, or one flake hides

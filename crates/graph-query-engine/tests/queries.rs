@@ -1,4 +1,4 @@
-//! Queries: what the engine answers through a handle, and within which partitions (mia-docs,
+//! Queries: what the engine answers through a handle, and within which partitions (pod-docs,
 //! `graph-query-engine/queries`).
 
 // Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.

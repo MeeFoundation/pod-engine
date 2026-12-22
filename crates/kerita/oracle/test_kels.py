@@ -200,6 +200,21 @@ def test_cut_witness_receipt():
             give(kevery, IDENTITY[name])
 
 
+def test_cut_witness_couple_is_replayed():
+    """Heidi's validator: once rotation 3 is accepted, keripy holds 2 indexed signatures of
+    witnesses for it and the cut witness's receipt apart, as a couple, and the message it
+    replays for the rotation carries that couple."""
+    rot3, cut = IDENTITY["rot3"], WITNESSES[0]
+    with validator("heidi") as kevery:
+        for name in ("icp", "rot1", "rot2", "rot3"):
+            give(kevery, IDENTITY[name])
+        keys = (rot3.serder.pre, rot3.serder.said)
+        assert len(kevery.db.wigs.get(keys=keys)) == 2
+        assert [prefixer.qb64 for prefixer, _ in kevery.db.rcts.get(keys=keys)] == [key(cut)]
+        replayed = bytes(kevery.db.cloneEvtMsg(pre=rot3.serder.preb, fn=3, dig=rot3.serder.saidb))
+        assert (key(cut) + cut.sign(rot3.serder.raw).qb64).encode() in replayed
+
+
 def test_controller_accepts_its_own_events_without_receipts():
     """The phone, the identity's controller: the inception and rotation 1, made on the phone,
     are accepted without receipts. Paired: Bob's validator, given the same rotation from the

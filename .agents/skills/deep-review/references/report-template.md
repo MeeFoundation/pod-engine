@@ -41,7 +41,7 @@ The template below is in English. When the review language is something else, th
 
 **How it shows up:** <the exact trigger: which input, which state, what the affected party observes, and the path behind the reach — the public `pdn-node` operation and the condition, the input a modified node sends, or why neither reaches it. What it was checked with — a run, a mutation, a probe; if it was never reproduced, say so plainly.>
 
-**Example:** <the failure rendered as one concrete case per `mia-docs/openspec/specs/code-practices/examples.md`, on real values, in whatever shape the case calls for (a timeline for a race or the steps with what survives each for a crash, for instance) — a few rows, the wrong outcome last: a markdown table when it is a table, a fenced block otherwise. A defect that only a future edit opens starts its trace with step 0, that edit. The field is left out where an example would be contrived.>
+**Example:** <the failure rendered as one concrete case per `pod-docs/openspec/specs/code-practices/examples.md`, on real values, in whatever shape the case calls for (a timeline for a race or the steps with what survives each for a crash, for instance) — a few rows, the wrong outcome last: a markdown table when it is a table, a fenced block otherwise. A defect that only a future edit opens starts its trace with step 0, that edit. The field is left out where an example would be contrived.>
 
 **What causes it:** <the mechanism through the code with line references: what exactly permits this and why the existing checks do not catch it.>
 
@@ -110,7 +110,7 @@ There is sometimes only one way to fix something — then there is one option, b
 
 - **The review is written in the language resolved from the request**, English by default, the whole file including headings. Never translated, whatever the language: every platform term [CLAUDE.md](../../../../CLAUDE.md) lists under "Platform terms keep their English names", inflected the way it says, plus ingress and egress. Identifiers, paths, and type names in backticks, exactly as in the code. A mechanism is called by the word the code gives it — `reclaim` for `reclaim_abandoned_sessions` — never by a metaphor coined for the finding; an operation the code does not name is described in plain words rather than given a new one.
 - **A paragraph is one physical line** — the documentation rule from [CLAUDE.md](../../../../CLAUDE.md). Lists and headings take one line per item.
-- **Links are clickable and relative to `.code-review/`**: `[fs.rs:827](../crates/pdn-store/src/store/fs.rs#L827)`, `[core/spec.md](../mia-docs/openspec/specs/components/mee-pdn/pdn-node/core/spec.md)`.
+- **Links are clickable and relative to `.code-review/`**: `[fs.rs:827](../crates/pdn-store/src/store/fs.rs#L827)`, `[core/spec.md](../pod-docs/openspec/specs/components/mee-pdn/pdn-node/core/spec.md)`.
 - **Numbers are digits with thousands separators** (`10,000,000 records`).
 - **No invented abbreviations or notation.** Invariants and ADRs by number; `Dn` only when it is said whose decisions those are.
 - **"Checked" means executed.** What was read with eyes is called read.

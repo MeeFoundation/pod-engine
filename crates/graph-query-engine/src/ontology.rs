@@ -1,6 +1,6 @@
 //! The registry the graph is typed by: the layers its library client provides, parsed and checked
 //! here and loaded into the graph by [`crate::db`]. Spec: the ontology-registry capability of
-//! mia-docs' `graph-query-engine`.
+//! pod-docs' `graph-query-engine`.
 
 use std::collections::HashSet;
 
@@ -16,7 +16,7 @@ struct Registry {
     fields: Vec<FieldRow>,
     type_has_field: Vec<(String, String)>,
     field_value_type: Vec<(String, String)>,
-    /// (`type_id`, the `type_id` it extends). mia-ontologies' registry has none.
+    /// (`type_id`, the `type_id` it extends). elepod-ontologies' registry has none.
     #[serde(default)]
     extends: Vec<(String, String)>,
 }

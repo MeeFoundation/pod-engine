@@ -28,7 +28,7 @@ use iroh_blobs::{
     store::{fs::FsStore, GcConfig, ProtectCb, ProtectOutcome},
     Hash, ALPN as BLOBS_ALPN,
 };
-use iroh_gossip::{net::Gossip, ALPN as GOSSIP_ALPN};
+use iroh_gossip::{Gossip, ALPN as GOSSIP_ALPN};
 use pdn_store::{
     api::{AddrInfoOptions, Doc, DocsApi},
     protocol::{Docs, DocsDispatch},

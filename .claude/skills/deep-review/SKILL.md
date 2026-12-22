@@ -6,7 +6,7 @@ argument-hint: "[language] [what to look at / intent of the change]"
 
 # Working-tree review
 
-Multi-agent review of everything uncommitted — staged, unstaged, and untracked — across the two repositories in the tree: the workspace root (`crates/pdn-store`, our iroh-docs variant, included) and `mia-docs` (specs, ADRs, change artifacts). The two are separate git repositories and the second is gitignored by the first, so nothing but this command's own sweep brings its changes into view. The result is one file in `.code-review/`, arranged so findings can be fixed one at a time, top down.
+Multi-agent review of everything uncommitted — staged, unstaged, and untracked — across the two repositories in the tree: the workspace root (`crates/pdn-store`, our iroh-docs variant, included) and `pod-docs` (specs, ADRs, change artifacts). The two are separate git repositories and the second is gitignored by the first, so nothing but this command's own sweep brings its changes into view. The result is one file in `.code-review/`, arranged so findings can be fixed one at a time, top down.
 
 **Arguments to this command:** `$ARGUMENTS`
 
@@ -28,12 +28,12 @@ With no arguments: review everything uncommitted, in English, at the scale below
 
 Run everything from the repository root. No absolute paths — the command works in any checkout.
 
-1. `git status --short`, `git -C mia-docs status --short` — both unless the arguments narrowed the scope. A clean repository is named as clean under "Not covered": "nothing changed there" and "nobody looked" must stay distinguishable.
+1. `git status --short`, `git -C pod-docs status --short` — both unless the arguments narrowed the scope. A clean repository is named as clean under "Not covered": "nothing changed there" and "nobody looked" must stay distinguishable.
 2. Per repository with changes: `git diff HEAD` (staged + unstaged). Untracked files never appear in a diff — read them in full and append them to the dump.
 3. Write the dumps to the scratchpad (`<scratchpad>/wip-diff-<repo>.patch`, untracked content beside). Agents read them from disk — a large diff passed through prompts eats the context before the work starts.
 4. Note the size (files, `+N/-M`) to size the fan-out by. It does not go into the final file.
-5. Find the **intent**: an active change under `mia-docs/openspec/changes/*/` whose `proposal.md` / `design.md` / `tasks.md` covers the touched files. Found — its path goes to the "intent" angle; none — that angle runs on the main spec tree alone and the missing half is recorded under "Not covered". Note whether the artifacts are themselves uncommitted: then both sides are in flight, and a divergence can as easily be a spec that drifted as code that did.
-6. List the **open changes**: every directory under `mia-docs/openspec/changes/` except `archive/` and the intent change of step 5. They go to the open-proposals check (§2) — a finding one of them already describes is not reported, and one it lacks is reported as an addition to it.
+5. Find the **intent**: an active change under `pod-docs/openspec/changes/*/` whose `proposal.md` / `design.md` / `tasks.md` covers the touched files. Found — its path goes to the "intent" angle; none — that angle runs on the main spec tree alone and the missing half is recorded under "Not covered". Note whether the artifacts are themselves uncommitted: then both sides are in flight, and a divergence can as easily be a spec that drifted as code that did.
+6. List the **open changes**: every directory under `pod-docs/openspec/changes/` except `archive/` and the intent change of step 5. They go to the open-proposals check (§2) — a finding one of them already describes is not reported, and one it lacks is reported as an addition to it.
 7. Invent a `topic` — a short English kebab-case slug (`session-snapshot-egress`, `scoped-grants-binder`).
 8. Two timestamps in one call: `date +"%Y-%m-%d_%H-%M"` for the file name, `date +%s` for **T0, the budget clock** (§2a). T0 is taken here, at the start of collecting — not when the `Workflow` call returns: everything before the fan-out is on the clock too.
 9. **No builds, tests, or lints — not here, not in any agent.** No `just check` / `just fix` / bare `just test`, no `cargo build` / `check` / `clippy` / `fmt`. Whether the tree compiles and passes is established by the implementer and again by CI on push; a review re-establishing it spends minutes on an answer two other places already report. The single exception is a targeted run producing evidence about one specific finding — §2, "What an agent may and may not run".
@@ -74,7 +74,7 @@ Each angle is its own agent, blind to the others. The eleven subjects are fixed 
 6. **intent** — the active change's artifacts against the code: decisions implemented or quietly diverged, tasks ticked with no code behind them, and provenance — behaviour that reached the code or the spec tree with no decision, task, or delta behind it. Kept separate from **invariants**: different documents, different questions, and the run that merged them lost the provenance half.
 7. **tests** — vacuity (a test that would pass without the change), missing tight denial per `access-control-tests.md`, flake risk per `flaky-tests.md`, uncovered error paths.
 8. **altitude** — invariants held by convention rather than structure, APIs easy to misuse, duplicated logic, layer leaks.
-9. **rules** — [CLAUDE.md](../../../CLAUDE.md), plus the docs/OpenSpec rules for anything under `mia-docs`; a checklist walked against a grep, run at low effort.
+9. **rules** — [CLAUDE.md](../../../CLAUDE.md), plus the docs/OpenSpec rules for anything under `pod-docs`; a checklist walked against a grep, run at low effort.
 10. **gaps** — what the change forgot: observability, rollback, compatibility with written data and older peers, error paths, spec updates.
 11. **operating conditions** — the change against `code-practices/operating-conditions.md`, condition by condition; "this condition does not change the outcome" is a legitimate answer, but a stated one, never an implied one.
 
@@ -119,7 +119,7 @@ A verifier opens the sources and cites lines. **A verifier that sharpens a findi
 
 ### Open proposals — beside the gap sweep
 
-**A finding an open change already describes is not this review's to report.** An open change is a decision taken but not built, or one deliberately left for later — `mia-docs/openspec/changes/*/` outside `archive/`, the change under review excepted. Reporting its case again sends a person to re-decide what is already on someone's table; missing the case it lacks leaves that change to be decided without it.
+**A finding an open change already describes is not this review's to report.** An open change is a decision taken but not built, or one deliberately left for later — `pod-docs/openspec/changes/*/` outside `archive/`, the change under review excepted. Reporting its case again sends a person to re-decide what is already on someone's table; missing the case it lacks leaves that change to be decided without it.
 
 One agent, after verification and beside the gap sweep — both need the verified set whole, so they share that barrier and cost no wall clock of their own. It reads every open change's `proposal.md`, and its `design.md`, `tasks.md` and `specs/` where they exist, and returns, per surviving finding, the change whose subject it falls under and one of three words: `covered` — the change already describes this very case, same mechanism under the same trigger; `extends` — the change is about this subject and lacks this case: a trigger, a party, a path, an operating condition, an option it does not name — with `missing`, what exactly to add; `none` — no open change is about it. A change that merely touches the same file is not coverage. **In doubt between `covered` and `extends`, it answers `extends`**: a case dropped because a proposal seemed to hold it is lost for good, a duplicate costs one reading. With no open change the check does not run.
 
@@ -161,7 +161,7 @@ The subjects and their prompts live in the script because they are fixed by this
 
 Three properties worth knowing without opening it: **exactly two barriers** — triage and the gap sweep each need the whole set in front of them, the open-proposals check sharing the second, and verification between them is a pipeline, so one mechanism's votes are cast while another's are still out; **mechanisms enter it sorted by severity**, so the deadline cuts the tail; **the splittable angles fan over `args.groups`**, merging groups down (and logging the merge) rather than dropping any when the fan would breach the 14-agent ceiling — a dropped group is a file nobody read, and silence about that reads afterwards as coverage.
 
-Both extracted artifacts are checkable without a run, and are checked when either is edited: `node --check .claude/skills/deep-review/deep-review.js` and `python3 -m py_compile .claude/skills/deep-review/deep-review-progress.py`.
+Both extracted artifacts are checkable without a run, and are checked when either is edited: `node .claude/skills/deep-review/check-script.mjs` and `python3 -m py_compile .claude/skills/deep-review/deep-review-progress.py`. Plain `node --check` rejects the script: the `Workflow` runtime runs its body inside an async function, where a top-level `return` is how the run hands back its result.
 
 The workflow runs in the background. Do not poll it by hand — arm the heartbeat below and wait for the notification. On an empty or unexpected result, read `journal.jsonl` in the run's transcript directory before drawing conclusions.
 
@@ -293,7 +293,7 @@ The template below is in English. When the review language is something else, th
 
 **How it shows up:** <the exact trigger: which input, which state, what the affected party observes, and the path behind the reach — the public `pdn-node` operation and the condition, the input a modified node sends, or why neither reaches it. What it was checked with — a run, a mutation, a probe; if it was never reproduced, say so plainly.>
 
-**Example:** <the failure rendered as one concrete case per `mia-docs/openspec/specs/code-practices/examples.md`, on real values, in whatever shape the case calls for (a timeline for a race or the steps with what survives each for a crash, for instance) — a few rows, the wrong outcome last: a markdown table when it is a table, a fenced block otherwise. A defect that only a future edit opens starts its trace with step 0, that edit. The field is left out where an example would be contrived.>
+**Example:** <the failure rendered as one concrete case per `pod-docs/openspec/specs/code-practices/examples.md`, on real values, in whatever shape the case calls for (a timeline for a race or the steps with what survives each for a crash, for instance) — a few rows, the wrong outcome last: a markdown table when it is a table, a fenced block otherwise. A defect that only a future edit opens starts its trace with step 0, that edit. The field is left out where an example would be contrived.>
 
 **What causes it:** <the mechanism through the code with line references: what exactly permits this and why the existing checks do not catch it.>
 
@@ -378,7 +378,7 @@ The working tree is never touched. The order: `git -C <repo> diff HEAD > <scratc
 - **The review is written in the language resolved in §0**, English by default. Never translated, whatever the language: every platform term [CLAUDE.md](../../../CLAUDE.md) lists under "Platform terms keep their English names", inflected the way it says, plus ingress and egress. Identifiers, paths, and type names in backticks, exactly as in the code. A mechanism is called by the word the code gives it — `reclaim` for `reclaim_abandoned_sessions` — never by a metaphor coined for the finding; an operation the code does not name is described in plain words rather than given a new one.
 
 - **A paragraph is one physical line** — the documentation rule from [CLAUDE.md](../../../CLAUDE.md). Lists and headings take one line per item.
-- **Links are clickable and relative to `.code-review/`**: `[fs.rs:827](../crates/pdn-store/src/store/fs.rs#L827)`, `[core/spec.md](../mia-docs/openspec/specs/components/mee-pdn/pdn-node/core/spec.md)`.
+- **Links are clickable and relative to `.code-review/`**: `[fs.rs:827](../crates/pdn-store/src/store/fs.rs#L827)`, `[core/spec.md](../pod-docs/openspec/specs/components/mee-pdn/pdn-node/core/spec.md)`.
 - **Numbers are digits with thousands separators** (`10,000,000 records`).
 - **No invented abbreviations or notation.** Invariants and ADRs by number; `Dn` only when it is said whose decisions those are.
 - **"Checked" means executed.** What was read with eyes is called read.

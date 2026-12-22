@@ -9,8 +9,8 @@
       "path": "crates",
     },
     {
-      "name": "mia-docs",
-      "path": "mia-docs",
+      "name": "pod-docs",
+      "path": "pod-docs",
     },
     {
       "name": "pdn-sdk",

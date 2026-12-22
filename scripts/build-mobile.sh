@@ -40,3 +40,4 @@ cargo rustc -p pdn-mobile --release --target "$target" ${features:+--features "$
 # The KERI crates run on the phones before the facade embeds them; `blake3`
 # compiles C for the target, so they are built here, with the target's compiler.
 cargo build -p kerita --release --target "$target"
+cargo build -p pdn-keri --release --target "$target"

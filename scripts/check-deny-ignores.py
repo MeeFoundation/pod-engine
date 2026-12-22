@@ -3,7 +3,7 @@
 
 Each entry reads `{ id = "RUSTSEC-…", reason = "until YYYY-MM-DD: why the ignore is admissible" }`; the date is
 the first day, UTC, the entry no longer holds. cargo-deny admits no key beyond `id` and `reason`, so the date
-lives in the reason. Practice: mia-docs/openspec/specs/code-practices/dependency-updates.md.
+lives in the reason. Practice: pod-docs/openspec/specs/code-practices/dependency-updates.md.
 """
 
 import sys

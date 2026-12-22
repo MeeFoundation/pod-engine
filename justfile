@@ -29,12 +29,19 @@ build-watch:
 _check-devcontainer-tools:
   @sh scripts/check-devcontainer-tools.sh
 
+_check-tool-checksums:
+  @sh scripts/ci-tools.sh check
+
+# Rewrite tools.sha256 for the versions tools.toml pins: downloads every archive the pipeline installs
+tool-checksums:
+  @sh scripts/ci-tools.sh checksums
+
 # Install local developer tooling: the pinned toolchain (rust-toolchain.toml) and the tools tools.toml pins
 setup-tooling:
   @sh scripts/setup-tooling.sh
 
-# Refresh: `cd mia-docs && openspec update`, then this, then review the diff.
-[doc("Derive the root's OpenSpec skills (.claude, .agents) from mia-docs' generated ones")]
+# Refresh: `cd pod-docs && openspec update`, then this, then review the diff.
+[doc("Derive the root's OpenSpec skills (.claude, .agents) from pod-docs' generated ones")]
 openspec-skills:
   @python3 -I scripts/openspec-skills.py
 
@@ -173,7 +180,7 @@ stress-docker count="100" *args: _need-nextest
 #
 # On macOS a per-process node-startup cost serializes across processes, so
 # parallel repeats gain little locally — `just hammer` amortizes it (a whole
-# binary per process). See mia-docs flaky-tests.md.
+# binary per process). See pod-docs flaky-tests.md.
 [doc("Stress / flaky-hunt via nextest — all args forwarded to cargo nextest run")]
 stress *args: _need-nextest
   @sh scripts/stress.sh "$@"
@@ -183,7 +190,7 @@ stress *args: _need-nextest
 #
 # This amortizes the per-process node-startup cost across the binary's tests,
 # unlike nextest's process-per-test, which pays it per test and, on macOS,
-# serializes those payments (see mia-docs flaky-tests.md).
+# serializes those payments (see pod-docs flaky-tests.md).
 #
 # `binary` matches a test target by substring; `count` defaults to 100:
 #
@@ -200,11 +207,11 @@ hammer binary count="100":
 keri-corpus:
   @sh scripts/keri-oracle.sh corpus
 
-[doc("Fold the KELs kerita wrote in the pinned keripy (needs docker)")]
+[doc("Fold the KELs kerita and pdn-keri wrote in the pinned keripy (needs docker)")]
 keri-oracle:
   @sh scripts/keri-oracle.sh fold
 
-[doc("Regenerate the KERI corpora and fold kerita's KELs, failing on any difference (needs docker)")]
+[doc("Regenerate the KERI corpora and fold the crates' KELs, failing on any difference (needs docker)")]
 keri-check:
   @sh scripts/keri-oracle.sh check
 
@@ -218,7 +225,7 @@ audit:
   cargo deny check
 
 # Lint and type-check without modifying files
-check: _check-devcontainer-tools
+check: _check-devcontainer-tools _check-tool-checksums
   #!/bin/sh
   set -eux
   cargo fmt --all -- --check
@@ -244,7 +251,7 @@ check: _check-devcontainer-tools
   cargo clippy -p pdn-store --all-targets --features observation -- -Dwarnings
   # The product graph enables no observation feature (see scripts/check-product-graph.sh).
   sh scripts/check-product-graph.sh
-  # The KERI crate's product build is a leaf (see scripts/check-keri-graph.sh).
+  # The KERI crates' product builds are leaves (see scripts/check-keri-graph.sh).
   sh scripts/check-keri-graph.sh
   # Private items too: most docs sit on them, and a link there that no longer
   # resolves is otherwise seen by nothing.

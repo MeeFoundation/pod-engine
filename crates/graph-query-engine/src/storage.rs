@@ -1,5 +1,5 @@
 //! The directory the library client names: everything the engine writes is in it, and one open
-//! graph holds it at a time. Spec: the storage capability of mia-docs' `graph-query-engine`.
+//! graph holds it at a time. Spec: the storage capability of pod-docs' `graph-query-engine`.
 
 use std::fs::{File, TryLockError};
 use std::io::{ErrorKind, Write};

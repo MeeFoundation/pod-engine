@@ -20,7 +20,7 @@ use iroh_blobs::{
     store::{fs::FsStore, mem::MemStore},
     BlobsProtocol, Hash,
 };
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use n0_future::{Stream, StreamExt};
 use pdn_store::{
     api::{AddrInfoOptions, Doc, DocsApi},

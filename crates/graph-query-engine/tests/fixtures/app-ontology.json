@@ -1,5 +1,5 @@
 {
- "source": "pdn-agent application ontology v1 (ADR-0030): the platform's types for its pod-tools, loaded on top of mia-ontologies",
+ "source": "pdn-agent application ontology v1 (ADR-0030): the platform's types for its pod-tools, loaded on top of elepod-ontologies",
  "types": [
   {
    "type_id": "app:text-content:v1",

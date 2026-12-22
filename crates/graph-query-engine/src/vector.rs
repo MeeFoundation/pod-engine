@@ -1,6 +1,6 @@
 //! Search by meaning: an owner's texts with the vectors it made, under an HNSW index by cosine
 //! distance, kept by name in the graph's directory until its owner deletes it. A search reaches
-//! only what its owner put into that index. Spec: the vector-index capability of mia-docs'
+//! only what its owner put into that index. Spec: the vector-index capability of pod-docs'
 //! `graph-query-engine`.
 
 use std::collections::{HashMap, HashSet};
