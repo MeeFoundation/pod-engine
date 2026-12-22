@@ -20,7 +20,7 @@ use iroh_blobs::{
     util::connection_pool::{self, ConnectionPool},
     Hash, HashAndFormat,
 };
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use n0_future::{
     task::JoinSet,
     time::{Duration, Instant, SystemTime},
@@ -2740,9 +2740,9 @@ mod tests {
             .bind_addr("127.0.0.1:0")?
             .bind()
             .await?;
-        let gossip = iroh_gossip::net::Gossip::builder().spawn(endpoint.clone());
+        let gossip = iroh_gossip::Gossip::builder().spawn(endpoint.clone());
         let mut topic = gossip
-            .subscribe(iroh_gossip::proto::TopicId::from_bytes([7; 32]), vec![])
+            .subscribe(iroh_gossip::TopicId::from_bytes([7; 32]), vec![])
             .await?;
         let author = |i: u32| {
             let mut id = [0u8; 32];

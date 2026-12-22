@@ -14,7 +14,7 @@ use iroh::{
     EndpointAddr, PublicKey, SecretKey, TransportAddr,
 };
 use iroh_blobs::Hash;
-use iroh_gossip::{api::Event as GossipEvent, net::Gossip, proto::TopicId};
+use iroh_gossip::{Event as GossipEvent, Gossip, TopicId};
 use n0_future::{
     time::{Duration, Instant},
     Stream, TryStreamExt,

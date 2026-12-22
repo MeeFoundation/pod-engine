@@ -10,7 +10,7 @@ What this crate took from n0's `iroh-docs`, and what was done here with each ups
 
 ## Last pass
 
-2026-12-14, at the bump of iroh to 1.6.0, of iroh-gossip to its release 0.102.0 and of iroh-blobs to its release 0.104.1, both taken from upstream's main before. Upstream's `main` holds no commit past `8cfeacb`. Its open pull requests titled as fixes are #114, #112, #111, #106, #94, #93 and #88, each with an entry below, and none has a commit since the pass of 2026-11-27.
+2026-12-22, at the bump of iroh to 1.7.0 and of iroh-gossip to 0.103.0, iroh-blobs staying at 0.104.1. Upstream's `main` holds no commit past `8cfeacb`. Its open pull requests titled as fixes are #114, #112, #111, #106, #94, #93 and #88, each with an entry below, and none has a commit since the pass of 2026-12-14. Its open #126, titled as no fix, moves upstream to iroh 1.7 and iroh-gossip 0.103 and ends a session by reading one chunk where `connect_and_sync_inner`, `refuse_session` and `handle_session_inner` in `src/net.rs` here read to the end with a limit of 0 bytes; both fail on any byte past the end, and noq 1.7 leaves `read_to_end` as 1.6 has it, so nothing is taken.
 
 ## Pull requests
 

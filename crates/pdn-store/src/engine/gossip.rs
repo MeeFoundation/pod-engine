@@ -3,10 +3,7 @@ use std::collections::{hash_map, HashMap};
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use iroh::EndpointId;
-use iroh_gossip::{
-    api::{ApiError, Event, GossipReceiver, GossipSender, JoinOptions},
-    net::Gossip,
-};
+use iroh_gossip::{Error, Event, Gossip, GossipReceiver, GossipSender, JoinOptions};
 use n0_future::{
     task::{AbortHandle, JoinSet},
     StreamExt,
@@ -102,7 +99,7 @@ impl GossipState {
         if let Some(state) = self.active.get_mut(namespace) {
             match state.sender.broadcast_neighbors(message).await {
                 Ok(()) => {}
-                Err(err @ ApiError::TooLarge { .. }) => warn!(%err, "gossip refused a message"),
+                Err(err @ Error::TooLarge { .. }) => warn!(%err, "gossip refused a message"),
                 Err(err) => debug!(%err, "gossip broadcast failed"),
             }
         }
