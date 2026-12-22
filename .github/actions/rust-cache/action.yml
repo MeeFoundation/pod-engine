@@ -1,0 +1,25 @@
+name: Rust cache
+description: Swatinem/rust-cache over the workspace's target, restored only under the same dependency set and saved only on main. Needs the checkout.
+runs:
+  using: composite
+  steps:
+    # rust-cache falls back to the newest cache under its prefix and, saving,
+    # keeps every crate name the target holds: a fallback across a dependency
+    # change carries the old versions into every later save. With the
+    # dependency set in the prefix, a change builds from scratch and saves only
+    # what that build made.
+    - name: Hash the dependency set
+      id: deps
+      shell: bash
+      run: |
+        hash=$(git ls-files -z Cargo.lock '*Cargo.toml' rust-toolchain.toml .cargo/config.toml | xargs -0 shasum -a 256 | shasum -a 256 | cut -c1-16)
+        echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cargo/target
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        workspaces: . -> target
+        prefix-key: v0-rust-${{ steps.deps.outputs.hash }}
+        # A pull request's cache serves that pull request alone, out of the
+        # quota main's caches share.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
