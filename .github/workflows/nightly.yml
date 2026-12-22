@@ -71,9 +71,7 @@ jobs:
           tools: just cargo-nextest
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       # The recipe builds the image itself, without the pull request job's
       # layer cache: a nightly can afford the cold build, and paying it here
@@ -120,9 +118,7 @@ jobs:
           tools: just cargo-nextest cargo-fuzz
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       - name: Regenerate the corpora and fold the crates' KELs in keripy
         run: just keri-check
@@ -166,9 +162,7 @@ jobs:
           tools: just cargo-nextest
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       # `--no-fail-fast` for the reason the Docker tests' hunt has it: an early
       # failure must not cancel the remaining repeats, or one flake hides

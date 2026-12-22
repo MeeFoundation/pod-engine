@@ -60,9 +60,7 @@ jobs:
           tools: just
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       - name: Lint & type-check
         run: just check
@@ -84,9 +82,7 @@ jobs:
           tools: just cargo-nextest
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       - name: Run the in-process tests
         run: just test
@@ -114,9 +110,7 @@ jobs:
           tools: just
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       # `ring`'s build script needs a target C compiler, and the NDK ships
       # only API-level-suffixed wrappers; the recipe names one. The runner
@@ -151,9 +145,7 @@ jobs:
           tools: just
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       - name: Build the facade for iOS
         run: |
@@ -183,9 +175,7 @@ jobs:
           tools: just cargo-nextest
 
       - name: Cache cargo/target
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: . -> target
+        uses: ./.github/actions/rust-cache
 
       - name: Set up buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -202,7 +192,8 @@ jobs:
           tags: pdn-node-http:dev
           load: true
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # Only main writes the layer cache, as only main writes the Rust one.
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
 
       # The same build with the host's observation routes, which only the
       # observation scenarios run against; its own cache scope, so neither
@@ -216,7 +207,7 @@ jobs:
           build-args: FEATURES=observation
           load: true
           cache-from: type=gha,scope=observation
-          cache-to: type=gha,mode=max,scope=observation
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=observation' || '' }}
 
       # Both of the run's own inputs come from recipes the local run uses too,
       # so the two cannot drift apart: the parallelism bound from the daemon
