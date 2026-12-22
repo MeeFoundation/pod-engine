@@ -169,7 +169,7 @@ If a token expires or is compromised:
 Check:
 
 ```sh
-gh repo view MeeFoundation/mia-docs --json name,visibility
+gh repo view MeeFoundation/pod-docs --json name,visibility
 ```
 
 ### CLAUDE_CODE_OAUTH_TOKEN

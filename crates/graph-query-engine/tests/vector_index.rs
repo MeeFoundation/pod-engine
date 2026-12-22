@@ -1,6 +1,6 @@
 //! The vector index: `LadybugDB`'s vector extension, linked into the engine, made and searched with
 //! nothing downloaded or installed at run time, and kept by name in the graph's directory
-//! (mia-docs, `graph-query-engine/vector-index`).
+//! (pod-docs, `graph-query-engine/vector-index`).
 
 // Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
 #![allow(clippy::expect_used)]

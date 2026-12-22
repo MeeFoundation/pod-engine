@@ -1,6 +1,6 @@
 //! The graph on `LadybugDB`: its schema, the Cypher behind a [`crate::Handle`]'s reads, and the
 //! statements a write is made of. Spec: the queries and materialization-interface capabilities of
-//! mia-docs' `graph-query-engine`.
+//! pod-docs' `graph-query-engine`.
 
 mod bulk;
 mod cleanup;

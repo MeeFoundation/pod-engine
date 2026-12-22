@@ -1,6 +1,6 @@
 //! The materialization interface's types: a client's registration ([`ToolOntology`]), what it
 //! writes under a key ([`KeyWrite`]), and what the engine reports it left out ([`Report`]). Spec:
-//! the materialization-interface capability of mia-docs' `graph-query-engine`.
+//! the materialization-interface capability of pod-docs' `graph-query-engine`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

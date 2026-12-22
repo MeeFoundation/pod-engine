@@ -1,6 +1,6 @@
 //! The value check: whether a value fits a type's shape, refusing by name an unknown field, a
 //! missing required one, a wrong cardinality or a wrong primitive, and coercing nothing. Spec: the
-//! ontology-registry capability of mia-docs' `graph-query-engine`.
+//! ontology-registry capability of pod-docs' `graph-query-engine`.
 
 use serde_json::{Map, Value};
 use time::format_description::well_known::Rfc3339;

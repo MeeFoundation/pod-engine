@@ -40,8 +40,8 @@ tool-checksums:
 setup-tooling:
   @sh scripts/setup-tooling.sh
 
-# Refresh: `cd mia-docs && openspec update`, then this, then review the diff.
-[doc("Derive the root's OpenSpec skills (.claude, .agents) from mia-docs' generated ones")]
+# Refresh: `cd pod-docs && openspec update`, then this, then review the diff.
+[doc("Derive the root's OpenSpec skills (.claude, .agents) from pod-docs' generated ones")]
 openspec-skills:
   @python3 -I scripts/openspec-skills.py
 
@@ -180,7 +180,7 @@ stress-docker count="100" *args: _need-nextest
 #
 # On macOS a per-process node-startup cost serializes across processes, so
 # parallel repeats gain little locally — `just hammer` amortizes it (a whole
-# binary per process). See mia-docs flaky-tests.md.
+# binary per process). See pod-docs flaky-tests.md.
 [doc("Stress / flaky-hunt via nextest — all args forwarded to cargo nextest run")]
 stress *args: _need-nextest
   @sh scripts/stress.sh "$@"
@@ -190,7 +190,7 @@ stress *args: _need-nextest
 #
 # This amortizes the per-process node-startup cost across the binary's tests,
 # unlike nextest's process-per-test, which pays it per test and, on macOS,
-# serializes those payments (see mia-docs flaky-tests.md).
+# serializes those payments (see pod-docs flaky-tests.md).
 #
 # `binary` matches a test target by substring; `count` defaults to 100:
 #

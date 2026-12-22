@@ -1,6 +1,6 @@
 # crates/pdn-keri
 
-The rules ADR-0017 sets on top of KERI, over `kerita` alone among the workspace's crates: the role statement every establishment event of an identity anchors and the device id it gives each device, the identity state a KEL with its role statements folds to, the rules over an establishment event, the receipts of the previous witnesses, drafts of an inception and of a rotation from its acts, a witness's receipt attached in the form its list takes, and what a rotation changes. KERI itself — events, signatures, thresholds, key state, the receipts of the list an event sets — is `kerita`'s, and this crate asks it first. Specs: `components/mee-pdn/pdn-keri/` (`crate`, `role-statement`, `validation`, `rotations`) in the mia-docs spec tree.
+The rules ADR-0017 sets on top of KERI, over `kerita` alone among the workspace's crates: the role statement every establishment event of an identity anchors and the device id it gives each device, the identity state a KEL with its role statements folds to, the rules over an establishment event, the receipts of the previous witnesses, drafts of an inception and of a rotation from its acts, a witness's receipt attached in the form its list takes, and what a rotation changes. KERI itself — events, signatures, thresholds, key state, the receipts of the list an event sets — is `kerita`'s, and this crate asks it first. Specs: `components/mee-pdn/pdn-keri/` (`crate`, `role-statement`, `validation`, `rotations`) in the pod-docs spec tree.
 
 ## Contracts
 

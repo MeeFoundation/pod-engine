@@ -83,12 +83,12 @@ pub fn open_with(with: impl FnOnce(Graph) -> Graph) -> Opened {
     Opened { graph, dir }
 }
 
-/// mia-ontologies, from a snapshot.
+/// elepod-ontologies, from a snapshot.
 pub const MEE_REGISTRY: &str = include_str!("../fixtures/mee-registry.json");
-/// The application ontology pdn-agent's pod-tools write with, on top of mia-ontologies.
+/// The application ontology pdn-agent's pod-tools write with, on top of elepod-ontologies.
 pub const APP_ONTOLOGY: &str = include_str!("../fixtures/app-ontology.json");
 
-/// mia-ontologies with the application ontology on top, as the tests' clients write with it.
+/// elepod-ontologies with the application ontology on top, as the tests' clients write with it.
 pub fn platform() -> Arc<Ontology> {
     static PLATFORM: OnceLock<Arc<Ontology>> = OnceLock::new();
     Arc::clone(PLATFORM.get_or_init(|| {
@@ -96,7 +96,7 @@ pub fn platform() -> Arc<Ontology> {
     }))
 }
 
-/// mia-ontologies alone: another registry than [`platform`].
+/// elepod-ontologies alone: another registry than [`platform`].
 pub fn mee() -> Arc<Ontology> {
     static MEE: OnceLock<Arc<Ontology>> = OnceLock::new();
     Arc::clone(MEE.get_or_init(|| {

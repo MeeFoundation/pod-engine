@@ -1,6 +1,6 @@
 //! The rules ADR-0017 sets on top of KERI, over [`kerita`]: role statements, the rules over an
 //! identity's establishment events, and drafts that pass them — with no I/O, no clock, no
-//! randomness and no secret key. Specs: `mia-docs/openspec/specs/components/mee-pdn/pdn-keri/`.
+//! randomness and no secret key. Specs: `pod-docs/openspec/specs/components/mee-pdn/pdn-keri/`.
 
 pub mod changes;
 pub mod draft;
