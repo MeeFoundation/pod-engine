@@ -1,12 +1,12 @@
 //! Chat: a pod's conversation, the messages of every chat-format mergeable-document the pod
 //! holds, reflected into the chat's zone of the graph and read back from there, a window at a
-//! time. Spec: mia-docs, `components/mee-pdn/pod-tools/chat`.
+//! time. Spec: pod-docs, `components/mee-pdn/pod-tools/chat`.
 
 mod format;
 
 pub use format::{encode_header, encode_message, ChatFormat, Header, MessageId, Posted};
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use graph_query_engine::materialize::{KeyWrite, Node, Report, ToolOntology, ToolType};
@@ -22,6 +22,15 @@ use crate::MAX_ENTRY_PAYLOAD;
 
 /// Chat's client kind in the graph.
 pub const KIND: &str = "chat";
+
+/// The revision of every message's key: a message, once in its document, never changes.
+const REVISION: &str = "1";
+
+/// A message's key in the graph: its chat document's key ([`key_of`]) and its id,
+/// `<member>/<record>/<message>`.
+fn message_key(chat: &str, id: &str) -> String {
+    format!("{chat}/{id}")
+}
 
 /// Registers chat with `graph`, its messages of `message_type`, a type of the host's ontology
 /// with a `content` field.
@@ -81,8 +90,12 @@ impl From<NodeView> for Message {
             text: field("content").unwrap_or_default(),
             reply_to: field("reply_to"),
             at: millis(&view.at),
+            chat: view
+                .key
+                .strip_suffix(&format!("/{}", view.name))
+                .unwrap_or(&view.key)
+                .to_owned(),
             id: view.name,
-            chat: view.key,
             author: view.author,
         }
     }
@@ -95,10 +108,9 @@ pub struct Window {
     pub total: usize,
 }
 
-/// A chat document as read, with how many operations its record holds.
+/// A chat document as read.
 struct Held {
     document: Document<Header, Posted>,
-    operations: usize,
 }
 
 /// Chat in one pod: written through `records`, read through the pod's partition of `graph`.
@@ -136,17 +148,15 @@ impl<'a, R: Records> Chat<'a, R> {
             }
             let operations = self.records.operations(&record).await?;
             if let Some(document) = Document::read::<ChatFormat>(record, &operations) {
-                found.push(Held {
-                    document,
-                    operations: operations.len(),
-                });
+                found.push(Held { document });
             }
         }
         Ok(found)
     }
 
     /// Brings chat's zone of the pod's partition in line with every chat document the pod
-    /// holds: a document whose operations grew is written again, whole.
+    /// holds: each message is a key of its own, written once, when catch-up first finds it, so a
+    /// catch-up writes only the messages that are new.
     ///
     /// # Errors
     ///
@@ -159,20 +169,19 @@ impl<'a, R: Records> Chat<'a, R> {
             .into_iter()
             .map(|k| (k.key, k.revision))
             .collect();
-        let standing: HashSet<String> = held_documents
-            .iter()
-            .map(|h| key_of(&h.document.record))
-            .collect();
+        let standing = self.messages_of(&held_documents);
         let mut removed = 0;
-        for key in held.keys().filter(|k| !standing.contains(*k)) {
+        for key in held.keys().filter(|k| !standing.contains_key(*k)) {
             removed += self.graph.remove(KIND, &self.partition, key)?.removed;
         }
-        let writes: Vec<KeyWrite> = held_documents
-            .iter()
-            .filter(|h| {
-                held.get(&key_of(&h.document.record)) != Some(&Some(h.operations.to_string()))
+        let writes: Vec<KeyWrite> = standing
+            .into_iter()
+            .filter(|(key, _)| held.get(key) != Some(&Some(REVISION.to_owned())))
+            .map(|(key, node)| {
+                KeyWrite::new(&self.partition, key)
+                    .revision(REVISION)
+                    .node(node)
             })
-            .map(|h| self.write_of(h))
             .collect();
         let mut report = if writes.is_empty() {
             Report::default()
@@ -183,30 +192,35 @@ impl<'a, R: Records> Chat<'a, R> {
         Ok(report)
     }
 
-    fn write_of(&self, held: &Held) -> KeyWrite {
-        let mut write = KeyWrite::new(&self.partition, key_of(&held.document.record))
-            .revision(held.operations.to_string());
-        let mut seen = HashSet::new();
-        for (writer, posted) in &held.document.ops {
-            // A message written twice, as a retried append writes it, is shown once.
-            if !seen.insert(posted.id) {
-                continue;
-            }
-            let value = match posted.reply_to {
-                Some(reply_to) => {
-                    json!({ "content": posted.text, "reply_to": reply_to.to_string() })
+    /// Every message the chat documents hold, as its key and its node.
+    fn messages_of(&self, documents: &[Held]) -> HashMap<String, Node> {
+        let mut messages = HashMap::new();
+        for held in documents {
+            let chat = key_of(&held.document.record);
+            for (writer, posted) in &held.document.ops {
+                let id = posted.id.to_string();
+                let key = message_key(&chat, &id);
+                // A message written twice, as a retried append writes it, is shown once.
+                if messages.contains_key(&key) {
+                    continue;
                 }
-                None => json!({ "content": posted.text }),
-            };
-            write = write.node(Node::new(
-                posted.id.to_string(),
-                &self.message_type,
-                value,
-                writer.to_string(),
-                instant(posted.at),
-            ));
+                let value = match posted.reply_to {
+                    Some(reply_to) => {
+                        json!({ "content": posted.text, "reply_to": reply_to.to_string() })
+                    }
+                    None => json!({ "content": posted.text }),
+                };
+                let node = Node::new(
+                    id,
+                    &self.message_type,
+                    value,
+                    writer.to_string(),
+                    instant(posted.at),
+                );
+                messages.insert(key, node);
+            }
         }
-        write
+        messages
     }
 
     /// Sends `text` into the pod's chat, written `at` milliseconds since 1970: appended to the
@@ -291,7 +305,7 @@ impl<'a, R: Records> Chat<'a, R> {
     pub fn get(&self, chat: &str, id: &str) -> Result<Option<Message>, GraphError> {
         Ok(self
             .handle
-            .named(&self.partition, KIND, chat, id)?
+            .named(&self.partition, KIND, &message_key(chat, id), id)?
             .map(Message::from))
     }
 }

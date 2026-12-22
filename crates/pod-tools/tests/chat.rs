@@ -164,3 +164,53 @@ async fn a_window_reads_the_newest_messages_oldest_first() -> Result<()> {
     assert_eq!(alice.window(10, 0)?.total, 5);
     Ok(())
 }
+
+/// Each message is a key of its own: a catch-up after one new message writes that message's key
+/// alone and replaces none, and a catch-up with nothing new writes nothing. Denied: a key of a
+/// whole chat document, as an older chat wrote it, is taken out, and its messages stay readable.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_writes_only_the_messages_that_are_new() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new()?;
+    let alice = device.chat(&records);
+    for at in 1..=5 {
+        alice
+            .send(&format!("message {at}"), None, at * 1_000)
+            .await?;
+    }
+    let chat_key = alice.window(1, 0)?.messages[0].chat.clone();
+    let document =
+        pod_tools::record_of(&chat_key, RecordKind::MergeableDocument).expect("a chat key");
+
+    let message = Posted {
+        id: MessageId::random(),
+        at: 6_000,
+        reply_to: None,
+        text: "message 6".to_owned(),
+    };
+    records
+        .append(&document, &encode_message(&message).expect("a message"))
+        .await?;
+    let report = alice.catch_up().await?;
+    assert_eq!(report.replaced, 0, "a catch-up replaced a message's key");
+    assert_eq!(report.appended + report.bulk, 1, "{report:?}");
+    assert_eq!(alice.window(10, 0)?.total, 6);
+
+    let idle = alice.catch_up().await?;
+    assert_eq!(
+        (idle.appended, idle.bulk, idle.replaced, idle.removed),
+        (0, 0, 0, 0)
+    );
+
+    device.graph.write(
+        chat::KIND,
+        graph_query_engine::materialize::KeyWrite::new(records.pod.to_string(), &chat_key)
+            .revision("6"),
+    )?;
+    let cleaned = alice.catch_up().await?;
+    assert_eq!(cleaned.removed, 1, "{cleaned:?}");
+    assert_eq!(texts(&alice.window(10, 0)?).len(), 6);
+    assert!(alice.get(&chat_key, &message.id.to_string())?.is_some());
+    Ok(())
+}
