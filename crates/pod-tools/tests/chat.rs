@@ -6,40 +6,45 @@ use std::sync::Arc;
 
 use anyhow::{ensure, Result};
 use common::{PodRecords, TwoMembers};
-use graph_query_engine::{Graph, Ontology};
+use graph_query_engine::{Event, Graph, Ontology};
 use pod_tools::chat::{
     self, encode_header, encode_message, Chat, ChatError, Header, MessageId, Posted,
 };
-use pod_tools::{key_of, RecordKind, Records as _};
+use pod_tools::PdnId;
+use pod_tools::{key_of, Newer, RecordKind, Records as _, RECORDS_CHANGED};
 use test_utils::eventually;
 
 const REGISTRY: &str = include_str!("../../graph-query-engine/tests/fixtures/mee-registry.json");
 const HOST_TYPES: &str = include_str!("fixtures/host-types.json");
-const MESSAGE: &str = "tools:Message:v1";
 
 struct Device {
     graph: Arc<Graph>,
+    newer: Arc<Newer>,
     _dir: tempfile::TempDir,
 }
 
 impl Device {
-    fn new() -> Result<Self> {
+    fn new(pod: &TwoMembers, identity: PdnId) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let graph = Arc::new(Graph::open(
             dir.path(),
             &Ontology::layered(&[REGISTRY, HOST_TYPES])?,
         )?);
-        chat::register(&graph, MESSAGE)?;
-        Ok(Self { graph, _dir: dir })
+        let newer = chat::register(&graph, pod.pods(identity))?;
+        graph.grant(chat::KIND, [pod.pod.to_string()]);
+        Ok(Self {
+            graph,
+            newer,
+            _dir: dir,
+        })
     }
 
-    fn chat<'a>(&self, records: &'a PodRecords<'a>) -> Chat<'a, PodRecords<'a>> {
-        Chat::new(
+    fn chat<'a>(&self, records: &'a PodRecords) -> Result<Chat<'a, PodRecords>> {
+        Ok(Chat::new(
             records,
-            self.graph.clone(),
+            self.graph.client(chat::KIND),
             records.pod.to_string(),
-            MESSAGE,
-        )
+        )?)
     }
 }
 
@@ -54,8 +59,11 @@ fn texts(window: &chat::Window) -> Vec<&str> {
 async fn a_message_one_member_sends_is_read_by_the_other_from_their_graph() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
-    let (alices, bobs) = (Device::new()?, Device::new()?);
-    let (alice, bob) = (alices.chat(&alices_records), bobs.chat(&bobs_records));
+    let (alices, bobs) = (
+        Device::new(&pod, pod.owner)?,
+        Device::new(&pod, pod.member)?,
+    );
+    let (alice, bob) = (alices.chat(&alices_records)?, bobs.chat(&bobs_records)?);
 
     let sent = alice.send("Ginger had her pill", None, 1_000).await?;
     assert_eq!(sent.author, pod.owner.to_string());
@@ -97,7 +105,10 @@ async fn a_message_one_member_sends_is_read_by_the_other_from_their_graph() -> R
 async fn two_chats_started_at_once_read_as_one() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
-    let (alices, bobs) = (Device::new()?, Device::new()?);
+    let (alices, bobs) = (
+        Device::new(&pod, pod.owner)?,
+        Device::new(&pod, pod.member)?,
+    );
     for (records, text, at) in [
         (&alices_records, "from Alice", 2_000),
         (&bobs_records, "from Bob", 1_000),
@@ -119,7 +130,7 @@ async fn two_chats_started_at_once_read_as_one() -> Result<()> {
             .await?;
     }
     for (device, records) in [(&alices, &alices_records), (&bobs, &bobs_records)] {
-        let chat = device.chat(records);
+        let chat = device.chat(records)?;
         let merged = eventually(|| async {
             chat.catch_up().await?;
             Ok(texts(&chat.window(10, 0)?) == ["from Bob", "from Alice"])
@@ -136,8 +147,8 @@ async fn two_chats_started_at_once_read_as_one() -> Result<()> {
 async fn a_window_reads_the_newest_messages_oldest_first() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let records = pod.records(pod.owner);
-    let device = Device::new()?;
-    let alice = device.chat(&records);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.chat(&records)?;
     for at in 1..=5 {
         alice
             .send(&format!("message {at}"), None, at * 1_000)
@@ -172,8 +183,8 @@ async fn a_window_reads_the_newest_messages_oldest_first() -> Result<()> {
 async fn a_catch_up_writes_only_the_messages_that_are_new() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let records = pod.records(pod.owner);
-    let device = Device::new()?;
-    let alice = device.chat(&records);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.chat(&records)?;
     for at in 1..=5 {
         alice
             .send(&format!("message {at}"), None, at * 1_000)
@@ -212,5 +223,62 @@ async fn a_catch_up_writes_only_the_messages_that_are_new() -> Result<()> {
     assert_eq!(cleaned.removed, 1, "{cleaned:?}");
     assert_eq!(texts(&alice.window(10, 0)?).len(), 6);
     assert!(alice.get(&chat_key, &message.id.to_string())?.is_some());
+    Ok(())
+}
+
+/// Records that arrived reach the graph when the engine is given the event, with no catch-up
+/// called; an operation of a newer version of the format is counted for the pod, and the
+/// messages beside it are read.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_materializes_chat_and_a_newer_message_is_counted() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let chat_record = records
+        .place(
+            RecordKind::MergeableDocument,
+            &encode_header(&Header { at: 1 }),
+        )
+        .await?;
+    let posted = Posted {
+        id: MessageId([7; 16]),
+        at: 2,
+        reply_to: None,
+        text: "Ginger had her pill".into(),
+    };
+    let payload = encode_message(&posted).expect("not blank");
+    records.append(&chat_record, &payload).await?;
+    let mut newer = payload.clone();
+    newer[4] += 1;
+    records.append(&chat_record, &newer).await?;
+
+    let chat = device.chat(&records)?;
+    ensure!(chat.window(10, 0)?.total == 0, "read before any event");
+    let delivered = device
+        .graph
+        .deliver(&[Event {
+            event_type: RECORDS_CHANGED.into(),
+            partition: records.pod.to_string(),
+        }])
+        .await;
+    ensure!(delivered.iter().all(|d| d.result.is_ok()), "{delivered:?}");
+    assert_eq!(texts(&chat.window(10, 0)?), ["Ginger had her pill"]);
+    assert_eq!(device.newer.count(&records.pod.to_string()), 1);
+    Ok(())
+}
+
+/// A message longer than the graph holds is refused before anything is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_over_the_bound_is_not_sent() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let chat = device.chat(&records)?;
+    let long = "a".repeat(chat::MAX_TEXT + 1);
+    assert!(matches!(
+        chat.send(&long, None, 1).await,
+        Err(ChatError::TooLarge(_))
+    ));
+    assert_eq!(records.list().await?, []);
     Ok(())
 }

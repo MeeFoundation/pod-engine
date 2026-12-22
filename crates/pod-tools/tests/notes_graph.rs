@@ -8,10 +8,10 @@ use anyhow::{ensure, Result};
 use common::{PodRecords, TwoMembers};
 use graph_query_engine::{Graph, Ontology};
 use pod_tools::notes::{self, Notes, NotesError};
+use pod_tools::PdnId;
 
 const REGISTRY: &str = include_str!("../../graph-query-engine/tests/fixtures/mee-registry.json");
 const HOST_TYPES: &str = include_str!("fixtures/host-types.json");
-const NOTE: &str = "tools:Note:v1";
 
 struct Device {
     graph: Arc<Graph>,
@@ -19,18 +19,23 @@ struct Device {
 }
 
 impl Device {
-    fn new() -> Result<Self> {
+    fn new(pod: &TwoMembers, identity: PdnId) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let graph = Arc::new(Graph::open(
             dir.path(),
             &Ontology::layered(&[REGISTRY, HOST_TYPES])?,
         )?);
-        notes::register(&graph, NOTE)?;
+        notes::register(&graph, pod.pods(identity))?;
+        graph.grant(notes::KIND, [pod.pod.to_string()]);
         Ok(Self { graph, _dir: dir })
     }
 
-    fn notes<'a>(&self, records: &'a PodRecords<'a>) -> Notes<'a, PodRecords<'a>> {
-        Notes::new(records, self.graph.clone(), records.pod.to_string(), NOTE)
+    fn notes<'a>(&self, records: &'a PodRecords) -> Result<Notes<'a, PodRecords>> {
+        Ok(Notes::new(
+            records,
+            self.graph.client(notes::KIND),
+            records.pod.to_string(),
+        )?)
     }
 }
 
@@ -41,8 +46,11 @@ impl Device {
 async fn a_note_one_member_edits_is_read_by_the_other_from_their_graph() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
-    let (alices, bobs) = (Device::new()?, Device::new()?);
-    let (alice, bob) = (alices.notes(&alices_records), bobs.notes(&bobs_records));
+    let (alices, bobs) = (
+        Device::new(&pod, pod.owner)?,
+        Device::new(&pod, pod.member)?,
+    );
+    let (alice, bob) = (alices.notes(&alices_records)?, bobs.notes(&bobs_records)?);
 
     let trip = alice.create("Trip", 1_000).await?;
     assert_eq!(trip.text, "");
@@ -73,7 +81,7 @@ async fn a_note_one_member_edits_is_read_by_the_other_from_their_graph() -> Resu
     Ok(())
 }
 
-async fn eventually(notes: &Notes<'_, PodRecords<'_>>, text: &str) -> Result<bool> {
+async fn eventually(notes: &Notes<'_, PodRecords>, text: &str) -> Result<bool> {
     test_utils::eventually(|| async {
         notes.catch_up().await?;
         Ok(notes.list()?.first().map(|n| n.text.as_str()) == Some(text))

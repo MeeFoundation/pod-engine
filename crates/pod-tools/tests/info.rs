@@ -8,6 +8,7 @@ use anyhow::{ensure, Result};
 use common::{PodRecords, TwoMembers};
 use graph_query_engine::{EntityQuery, Graph, Ontology};
 use pod_tools::info::{self, Form, Info, InfoError, Input, NewClaim, Types};
+use pod_tools::PdnId;
 use pod_tools::{RecordKind, Records as _};
 use serde_json::{json, Value};
 use test_utils::eventually;
@@ -24,14 +25,15 @@ struct Device {
 }
 
 impl Device {
-    fn new() -> Result<Self> {
+    fn new(pod: &TwoMembers, identity: PdnId) -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let graph = Arc::new(Graph::open(
             dir.path(),
             &Ontology::from_registry_json(REGISTRY)?,
         )?);
         let types = Types::of(&graph, |t| t.starts_with("mee:"), SUBJECT)?;
-        info::register(&graph, &types)?;
+        info::register(&graph, &types, pod.pods(identity))?;
+        graph.grant(info::KIND, [pod.pod.to_string()]);
         Ok(Self {
             graph,
             types,
@@ -39,13 +41,13 @@ impl Device {
         })
     }
 
-    fn info<'a>(&'a self, records: &'a PodRecords<'a>) -> Info<'a, PodRecords<'a>> {
-        Info::new(
+    fn info<'a>(&'a self, records: &'a PodRecords) -> Result<Info<'a, PodRecords>> {
+        Ok(Info::new(
             records,
-            self.graph.clone(),
+            self.graph.client(info::KIND),
             records.pod.to_string(),
             &self.types,
-        )
+        )?)
     }
 }
 
@@ -76,8 +78,11 @@ fn claim(subject: info::Subject, brand: &str, at: u64) -> NewClaim {
 async fn a_claim_one_member_makes_is_read_by_the_other() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
-    let (alices, bobs) = (Device::new()?, Device::new()?);
-    let (alice, bob) = (alices.info(&alices_records), bobs.info(&bobs_records));
+    let (alices, bobs) = (
+        Device::new(&pod, pod.owner)?,
+        Device::new(&pod, pod.member)?,
+    );
+    let (alice, bob) = (alices.info(&alices_records)?, bobs.info(&bobs_records)?);
 
     let ginger = alice.subject_for("Ginger", None)?;
     let made = alice.make(claim(ginger.clone(), "Clavamox", 1_000)).await?;
@@ -121,8 +126,8 @@ async fn a_claim_one_member_makes_is_read_by_the_other() -> Result<()> {
 async fn a_claim_that_does_not_fit_is_refused_and_nothing_is_placed() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let records = pod.records(pod.owner);
-    let device = Device::new()?;
-    let alice = device.info(&records);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.info(&records)?;
     let ginger = alice.subject_for("Ginger", None)?;
     let held = records.list().await?.len();
 
@@ -155,8 +160,8 @@ async fn a_claim_that_does_not_fit_is_refused_and_nothing_is_placed() -> Result<
 async fn a_claim_of_another_format_is_left_alone() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let records = pod.records(pod.owner);
-    let device = Device::new()?;
-    let alice = device.info(&records);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.info(&records)?;
     records
         .place(
             RecordKind::Claim,
@@ -175,8 +180,8 @@ async fn a_claim_of_another_format_is_left_alone() -> Result<()> {
 async fn a_filled_form_makes_a_claim() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let records = pod.records(pod.owner);
-    let device = Device::new()?;
-    let alice = device.info(&records);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.info(&records)?;
     let form: Form = alice.form("PetMedicationRecord")?;
     assert_eq!(form.type_id, MEDICATION);
     let medication = form.fields.iter().find(|f| f.key == "medication").unwrap();

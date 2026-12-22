@@ -26,7 +26,7 @@
    "primitive_representation": "string"
   },
   {
-   "type_id": "tools:Message:v1",
+   "type_id": "app:Message:v1",
    "name": "Message",
    "canonical_name": "tools:Message",
    "description": "One message of a chat.",
@@ -34,7 +34,7 @@
    "primitive_representation": null
   },
   {
-   "type_id": "tools:Note:v1",
+   "type_id": "app:Note:v1",
    "name": "Note",
    "canonical_name": "tools:Note",
    "description": "A text the pod's members edit together.",
@@ -78,19 +78,19 @@
  ],
  "type_has_field": [
   [
-   "tools:Message:v1",
+   "app:Message:v1",
    "tools:Message:v1.content"
   ],
   [
-   "tools:Message:v1",
+   "app:Message:v1",
    "tools:Message:v1.reply_to"
   ],
   [
-   "tools:Note:v1",
+   "app:Note:v1",
    "tools:Note:v1.title"
   ],
   [
-   "tools:Note:v1",
+   "app:Note:v1",
    "tools:Note:v1.content"
   ]
  ],

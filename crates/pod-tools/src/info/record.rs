@@ -40,6 +40,20 @@ impl ClaimRecord {
             .filter(|r| r.format == FORMAT)
     }
 
+    /// Whether `payload` is a claim of Info's in a newer version of its format.
+    pub fn is_newer(payload: &[u8]) -> bool {
+        serde_json::from_slice::<Value>(payload)
+            .ok()
+            .and_then(|v| {
+                v.get("format")?
+                    .as_str()?
+                    .strip_prefix("info/")?
+                    .parse::<u32>()
+                    .ok()
+            })
+            .is_some_and(|version| version > 1)
+    }
+
     /// The record's bytes.
     ///
     /// # Errors

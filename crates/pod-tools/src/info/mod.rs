@@ -14,14 +14,17 @@ use std::sync::Arc;
 
 use graph_query_engine::materialize::{About, KeyWrite, Node, Report, ToolOntology, ToolType};
 use graph_query_engine::{
-    check, EntityQuery, Graph, GraphError, Handle, ShapeNode, TypeId, TypeInfo,
+    check, Client, EntityQuery, Event, Graph, GraphError, Handle, Materializer, Materializing,
+    ShapeNode, TypeId, TypeInfo,
 };
 use graph_query_engine::{Find, NodeView, SubjectView};
-use pdn_types::{RecordKind, RecordRef};
+use pdn_types::RecordRef;
 use serde::Serialize;
 use serde_json::Value;
 use time::OffsetDateTime;
 
+use crate::access::DataAccess;
+use crate::materialize::{delivered, event, Newer, Pods, RECORDS_CHANGED};
 use crate::records::{Records, RecordsError};
 use crate::reflect::{instant, key_of};
 use crate::MAX_ENTRY_PAYLOAD;
@@ -30,6 +33,12 @@ use crate::MAX_ENTRY_PAYLOAD;
 pub const KIND: &str = "info";
 /// The client kind Info's subjects are written under, apart from its claims.
 pub const SUBJECTS_KIND: &str = "info:subjects";
+/// Info's version, registered with the graph.
+pub const VERSION: &str = "1.0.0";
+/// The event Info announces after a claim of its own.
+pub const CHANGED: &str = "info-changed";
+/// The largest value a claim carries, in bytes of its JSON.
+pub const MAX_VALUE: usize = 65_536;
 
 /// The types of the host's ontology Info uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,15 +73,22 @@ impl Types {
     }
 }
 
-/// Registers Info's two clients with `graph`: its claims, each type embeddable, and its subjects,
-/// of every subject type.
+/// Registers Info with `graph`: its claims, each type embeddable, and its subjects, of every
+/// subject type; and its materialization, which the engine calls on [`CHANGED`] and
+/// [`RECORDS_CHANGED`] of the partitions Info is granted, reading the records through `pods`.
+/// Returns the count of newer claims each materialization found.
 ///
 /// # Errors
 ///
 /// Where the graph refuses the registration.
-pub fn register(graph: &Graph, types: &Types) -> Result<(), GraphError> {
+pub fn register<P: Pods>(
+    graph: &Graph,
+    types: &Types,
+    pods: Arc<P>,
+) -> Result<Arc<Newer>, GraphError> {
     graph.register(ToolOntology {
         kind: KIND.to_owned(),
+        version: VERSION.to_owned(),
         types: types
             .claims
             .iter()
@@ -86,6 +102,7 @@ pub fn register(graph: &Graph, types: &Types) -> Result<(), GraphError> {
     })?;
     graph.register(ToolOntology {
         kind: SUBJECTS_KIND.to_owned(),
+        version: VERSION.to_owned(),
         types: graph
             .subject_types()?
             .into_iter()
@@ -96,7 +113,44 @@ pub fn register(graph: &Graph, types: &Types) -> Result<(), GraphError> {
             })
             .collect(),
         relations: Vec::new(),
-    })
+    })?;
+    let newer = Arc::new(Newer::default());
+    graph.register_materializer(
+        KIND,
+        &[CHANGED, RECORDS_CHANGED],
+        Arc::new(Materialization {
+            pods,
+            types: types.clone(),
+            newer: Arc::clone(&newer),
+        }),
+    )?;
+    Ok(newer)
+}
+
+struct Materialization<P> {
+    pods: Arc<P>,
+    types: Types,
+    newer: Arc<Newer>,
+}
+
+impl<P: Pods> Materializer for Materialization<P> {
+    fn materialize<'a>(
+        &'a self,
+        client: &'a Client,
+        partition: &'a str,
+        _events: &'a [Event],
+    ) -> Materializing<'a> {
+        Box::pin(async move {
+            let Some(records) = self.pods.records(partition) else {
+                return Ok(Report::default());
+            };
+            let info = Info::new(&records, client.clone(), partition, &self.types)
+                .map_err(|e| e.to_string())?;
+            let (report, newer) = info.materialize().await.map_err(|e| e.to_string())?;
+            self.newer.set(partition, newer);
+            Ok(report)
+        })
+    }
 }
 
 /// Why Info did not do what it was asked.
@@ -189,28 +243,33 @@ pub struct SubjectSummary {
 /// `graph`.
 pub struct Info<'a, R> {
     records: &'a R,
-    graph: Arc<Graph>,
+    client: Client,
     handle: Handle,
     partition: String,
     types: &'a Types,
 }
 
 impl<'a, R: Records> Info<'a, R> {
+    /// Info in the pod of `partition`, through `client`, Info's way into the graph.
+    ///
+    /// # Errors
+    ///
+    /// Where Info is not granted the partition.
     pub fn new(
         records: &'a R,
-        graph: Arc<Graph>,
+        client: Client,
         partition: impl Into<String>,
         types: &'a Types,
-    ) -> Self {
+    ) -> Result<Self, GraphError> {
         let partition = partition.into();
-        let handle = graph.handle([partition.clone()]);
-        Self {
+        let handle = client.handle_in([partition.clone()])?;
+        Ok(Self {
             records,
-            graph,
+            client,
             handle,
             partition,
             types,
-        }
+        })
     }
 
     /// Brings Info's zones of the pod's partition in line with every claim of Info's the pod
@@ -220,18 +279,20 @@ impl<'a, R: Records> Info<'a, R> {
     ///
     /// Where the record store or the graph fails.
     pub async fn catch_up(&self) -> Result<Report, InfoError> {
+        Ok(self.materialize().await?.0)
+    }
+
+    /// [`Info::catch_up`], and the count of claims a newer version wrote.
+    async fn materialize(&self) -> Result<(Report, usize), InfoError> {
+        let mut newer_claims = 0;
         let mut standing: BTreeMap<String, (RecordRef, ClaimRecord)> = BTreeMap::new();
-        for record in self.records.list().await? {
-            if record.kind != RecordKind::Claim {
+        let data = DataAccess::new(self.records);
+        for record in data.values().await? {
+            let Some(payload) = data.read_value(&record).await? else {
                 continue;
-            }
-            let Some(claim) = self
-                .records
-                .read(&record)
-                .await?
-                .as_deref()
-                .and_then(ClaimRecord::decode)
-            else {
+            };
+            let Some(claim) = ClaimRecord::decode(&payload) else {
+                newer_claims += usize::from(ClaimRecord::is_newer(&payload));
                 continue;
             };
             let newer = standing
@@ -244,7 +305,7 @@ impl<'a, R: Records> Info<'a, R> {
         let mut report = self.write_claims(&standing)?;
         let subjects = self.write_subjects(&standing)?;
         report.left_out.extend(subjects.left_out);
-        Ok(report)
+        Ok((report, newer_claims))
     }
 
     fn write_claims(
@@ -254,7 +315,7 @@ impl<'a, R: Records> Info<'a, R> {
         let held = self.held(KIND)?;
         let mut report = Report::default();
         for key in held.keys().filter(|k| !standing.contains_key(*k)) {
-            report.removed += self.graph.remove(KIND, &self.partition, key)?.removed;
+            report.removed += self.client.remove(KIND, &self.partition, key)?.removed;
         }
         let writes: Vec<KeyWrite> = standing
             .iter()
@@ -262,7 +323,7 @@ impl<'a, R: Records> Info<'a, R> {
             .map(|(_, (record, claim))| self.claim_write(record, claim))
             .collect();
         if !writes.is_empty() {
-            let written = self.graph.write_many(KIND, writes)?;
+            let written = self.client.write_many(KIND, writes)?;
             report = Report {
                 removed: report.removed,
                 ..written
@@ -285,14 +346,14 @@ impl<'a, R: Records> Info<'a, R> {
             }
         }
         let subject_types: HashSet<String> = self
-            .graph
+            .handle
             .subject_types()?
             .into_iter()
             .map(|t| t.type_id.0)
             .collect();
         let held = self.held(SUBJECTS_KIND)?;
         for key in held.keys().filter(|k| !named.contains_key(k.as_str())) {
-            self.graph.remove(SUBJECTS_KIND, &self.partition, key)?;
+            self.client.remove(SUBJECTS_KIND, &self.partition, key)?;
         }
         let writes: Vec<KeyWrite> = named
             .values()
@@ -302,12 +363,12 @@ impl<'a, R: Records> Info<'a, R> {
         if writes.is_empty() {
             return Ok(Report::default());
         }
-        Ok(self.graph.write_many(SUBJECTS_KIND, writes)?)
+        Ok(self.client.write_many(SUBJECTS_KIND, writes)?)
     }
 
     fn held(&self, kind: &str) -> Result<HashMap<String, Option<String>>, GraphError> {
         Ok(self
-            .graph
+            .client
             .keys(kind, &self.partition)?
             .into_iter()
             .map(|k| (k.key, k.revision))
@@ -378,7 +439,7 @@ impl<'a, R: Records> Info<'a, R> {
                 claim.type_id
             )));
         }
-        let shape = self.graph.shape(&TypeId::new(&claim.type_id))?;
+        let shape = self.handle.shape(&TypeId::new(&claim.type_id))?;
         let value = check(&shape, &claim.value).map_err(|e| InfoError::Refused(e.to_string()))?;
         let claim_id = claim.claim_id.unwrap_or_else(short_id);
         if self.get(&claim_id)?.is_some() {
@@ -399,6 +460,12 @@ impl<'a, R: Records> Info<'a, R> {
             at: claim.at,
             device: claim.device,
         };
+        let size = stored.value.to_string().len();
+        if size > MAX_VALUE {
+            return Err(InfoError::Refused(format!(
+                "a value of {size} bytes is over the {MAX_VALUE} a claim carries"
+            )));
+        }
         let payload = stored
             .encode()
             .map_err(|e| InfoError::Refused(e.to_string()))?;
@@ -408,8 +475,12 @@ impl<'a, R: Records> Info<'a, R> {
                 payload.len()
             )));
         }
-        self.records.place(RecordKind::Claim, &payload).await?;
-        self.catch_up().await?;
+        DataAccess::new(self.records).place_value(&payload).await?;
+        let deliveries = self
+            .client
+            .deliver(&[event(CHANGED, &self.partition)])
+            .await?;
+        delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
         self.get(&claim_id)?.ok_or_else(|| {
             InfoError::Graph(GraphError::Unavailable(format!(
                 "claim {claim_id} was written and could not be read back"
@@ -424,7 +495,7 @@ impl<'a, R: Records> Info<'a, R> {
     /// Where the graph cannot be read.
     pub fn types(&self) -> Result<Vec<TypeInfo>, GraphError> {
         Ok(self
-            .graph
+            .handle
             .entity_types()?
             .into_iter()
             .filter(|t| self.types.claims.contains(&t.type_id.0))
@@ -437,7 +508,7 @@ impl<'a, R: Records> Info<'a, R> {
     ///
     /// A type the ontology does not hold, or the graph failing.
     pub fn resolve(&self, named: &str) -> Result<TypeInfo, GraphError> {
-        self.graph.resolve_type(named)
+        self.handle.resolve_type(named)
     }
 
     /// A type's shape.
@@ -446,7 +517,7 @@ impl<'a, R: Records> Info<'a, R> {
     ///
     /// A type the ontology does not hold, or the graph failing.
     pub fn shape(&self, type_id: &str) -> Result<ShapeNode, GraphError> {
-        self.graph.shape(&TypeId::new(type_id))
+        self.handle.shape(&TypeId::new(type_id))
     }
 
     /// A type, named by id or by name, as a form.
@@ -456,7 +527,7 @@ impl<'a, R: Records> Info<'a, R> {
     /// A type the ontology does not hold, or the graph failing.
     pub fn form(&self, named: &str) -> Result<Form, GraphError> {
         let type_info = self.resolve(named)?;
-        Ok(Form::derive(&self.graph.shape(&type_info.type_id)?))
+        Ok(Form::derive(&self.handle.shape(&type_info.type_id)?))
     }
 
     /// The claims matching `query`, where one is given, and about `about`, by a subject's id or
@@ -537,7 +608,7 @@ impl<'a, R: Records> Info<'a, R> {
             }
         }
         let type_id = type_id.unwrap_or(&self.types.default_subject).to_owned();
-        self.graph.get_type(&TypeId::new(&type_id))?;
+        self.handle.get_type(&TypeId::new(&type_id))?;
         Ok(Subject {
             subject_id: format!("subject-{}", short_id()),
             display_name: about.to_owned(),

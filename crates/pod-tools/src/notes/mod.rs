@@ -16,12 +16,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use graph_query_engine::materialize::{KeyWrite, Node, Report, ToolOntology, ToolType};
-use graph_query_engine::{Find, Graph, GraphError, Handle, NodeView};
+use graph_query_engine::{
+    Client, Event, Find, Graph, GraphError, Handle, Materializer, Materializing, NodeView,
+};
 use pdn_types::{PdnId, RecordKind, RecordRef};
 use serde::Serialize;
 use serde_json::json;
 
-use crate::mergeable::{documents, Document};
+use crate::access::DataAccess;
+use crate::materialize::{bounded, delivered, event, Newer, Pods, RECORDS_CHANGED};
+use crate::mergeable::{documents, placed_newer, Document};
 use crate::records::{Records, RecordsError};
 use crate::reflect::{instant, key_of, millis, record_of};
 use crate::MAX_ENTRY_PAYLOAD;
@@ -93,9 +97,7 @@ pub async fn create(records: &impl Records, title: &str, at: u64) -> Result<Reco
         at,
     })
     .ok_or(NoteError::NotATitle)?;
-    Ok(records
-        .place(RecordKind::MergeableDocument, &header)
-        .await?)
+    Ok(DataAccess::new(records).start_document(&header).await?)
 }
 
 /// Writes a batch of edits to a note.
@@ -112,7 +114,9 @@ pub async fn write(
     if payload.len() > MAX_ENTRY_PAYLOAD {
         return Err(NoteError::TooLarge(payload.len()));
     }
-    Ok(records.append(note, &payload).await?)
+    Ok(DataAccess::new(records)
+        .add_to_document(note, &payload)
+        .await?)
 }
 
 /// Every note the pod holds, by title and then by record.
@@ -134,23 +138,69 @@ pub async fn list(records: &impl Records) -> Result<Vec<Note>, RecordsError> {
 pub const KIND: &str = "notes";
 /// The name of a note's one node under its key.
 const NODE: &str = "note";
+/// Notes' version, registered with the graph.
+pub const VERSION: &str = "1.0.0";
+/// The type notes writes its notes as, which the host's ontology defines with `title` and
+/// `content` fields.
+pub const NOTE_TYPE: &str = "app:Note:v1";
+/// The event notes announces after a write of its own.
+pub const CHANGED: &str = "notes-changed";
+/// The longest text of a note the graph holds, in bytes; a longer one is cut in the graph.
+pub const MAX_TEXT: usize = 262_144;
 
-/// Registers notes with `graph`, each note one node of `note_type`, a type of the host's
-/// ontology with `title` and `content` fields.
+/// Registers notes with `graph`: its version, its type, and its materialization, which the engine
+/// calls on [`CHANGED`] and [`RECORDS_CHANGED`] of the partitions notes is granted, reading the
+/// records through `pods`. Returns the count of newer operations each materialization found.
 ///
 /// # Errors
 ///
 /// Where the graph refuses the registration.
-pub fn register(graph: &Graph, note_type: &str) -> Result<(), GraphError> {
+pub fn register<P: Pods>(graph: &Graph, pods: Arc<P>) -> Result<Arc<Newer>, GraphError> {
     graph.register(ToolOntology {
         kind: KIND.to_owned(),
+        version: VERSION.to_owned(),
         types: vec![ToolType {
-            type_id: note_type.to_owned(),
+            type_id: NOTE_TYPE.to_owned(),
             extends: None,
             embeddable: true,
         }],
         relations: Vec::new(),
-    })
+    })?;
+    let newer = Arc::new(Newer::default());
+    graph.register_materializer(
+        KIND,
+        &[CHANGED, RECORDS_CHANGED],
+        Arc::new(Materialization {
+            pods,
+            newer: Arc::clone(&newer),
+        }),
+    )?;
+    Ok(newer)
+}
+
+struct Materialization<P> {
+    pods: Arc<P>,
+    newer: Arc<Newer>,
+}
+
+impl<P: Pods> Materializer for Materialization<P> {
+    fn materialize<'a>(
+        &'a self,
+        client: &'a Client,
+        partition: &'a str,
+        _events: &'a [Event],
+    ) -> Materializing<'a> {
+        Box::pin(async move {
+            let Some(records) = self.pods.records(partition) else {
+                return Ok(Report::default());
+            };
+            let notes =
+                Notes::new(&records, client.clone(), partition).map_err(|e| e.to_string())?;
+            let (report, newer) = notes.materialize().await.map_err(|e| e.to_string())?;
+            self.newer.set(partition, newer);
+            Ok(report)
+        })
+    }
 }
 
 /// A note as the graph holds it: its text folded.
@@ -198,52 +248,72 @@ pub enum NotesError {
     Records(#[from] RecordsError),
 }
 
-/// Notes in one pod: written through `records`, reflected into the pod's partition of `graph`
-/// and read back from there.
+/// Notes in one pod: written through `records`, materialized into the pod's partition of the graph
+/// by the engine, and read back from there.
 pub struct Notes<'a, R> {
     records: &'a R,
-    graph: Arc<Graph>,
+    client: Client,
     handle: Handle,
     partition: String,
-    note_type: String,
 }
 
 impl<'a, R: Records> Notes<'a, R> {
+    /// Notes in the pod of `partition`, through `client`, notes' way into the graph.
+    ///
+    /// # Errors
+    ///
+    /// Where notes is not granted the partition.
     pub fn new(
         records: &'a R,
-        graph: Arc<Graph>,
+        client: Client,
         partition: impl Into<String>,
-        note_type: impl Into<String>,
-    ) -> Self {
+    ) -> Result<Self, GraphError> {
         let partition = partition.into();
-        let handle = graph.handle([partition.clone()]);
-        Self {
+        let handle = client.handle_in([partition.clone()])?;
+        Ok(Self {
             records,
-            graph,
+            client,
             handle,
             partition,
-            note_type: note_type.into(),
-        }
+        })
     }
 
     /// Brings notes' zone of the pod's partition in line with every note the pod holds: a note
-    /// whose operations grew is folded and written again.
+    /// whose operations grew is folded and written again. Also how a member's notes are caught up
+    /// with no event.
     ///
     /// # Errors
     ///
     /// Where the record store or the graph fails.
     pub async fn catch_up(&self) -> Result<Report, NotesError> {
+        Ok(self.materialize().await?.0)
+    }
+
+    /// [`Notes::catch_up`], and the count of operations a newer version wrote.
+    async fn materialize(&self) -> Result<(Report, usize), NotesError> {
         let held: HashMap<String, Option<String>> = self
-            .graph
+            .client
             .keys(KIND, &self.partition)?
             .into_iter()
             .map(|k| (k.key, k.revision))
             .collect();
-        let notes = list(self.records).await?;
+        let mut newer = 0;
+        let mut notes = Vec::new();
+        let data = DataAccess::new(self.records);
+        for record in data.documents().await? {
+            let operations = data.read_document(&record).await?;
+            match Document::read::<NoteFormat>(record, &operations) {
+                Some(document) => {
+                    newer += document.newer;
+                    notes.push(Note::from_document(document));
+                }
+                None => newer += usize::from(placed_newer::<NoteFormat>(&record, &operations)),
+            }
+        }
         let standing: HashSet<String> = notes.iter().map(|n| key_of(&n.record)).collect();
         let mut removed = 0;
         for key in held.keys().filter(|k| !standing.contains(*k)) {
-            removed += self.graph.remove(KIND, &self.partition, key)?.removed;
+            removed += self.client.remove(KIND, &self.partition, key)?.removed;
         }
         let writes: Vec<KeyWrite> = notes
             .iter()
@@ -253,10 +323,10 @@ impl<'a, R: Records> Notes<'a, R> {
         let mut report = if writes.is_empty() {
             Report::default()
         } else {
-            self.graph.write_many(KIND, writes)?
+            self.client.write_many(KIND, writes)?
         };
         report.removed += removed;
-        Ok(report)
+        Ok((report, newer))
     }
 
     fn write_of(&self, note: &Note) -> KeyWrite {
@@ -266,8 +336,8 @@ impl<'a, R: Records> Notes<'a, R> {
             .node(
                 Node::new(
                     NODE,
-                    &self.note_type,
-                    json!({ "title": note.title, "content": text }),
+                    NOTE_TYPE,
+                    json!({ "title": note.title, "content": bounded(&text, MAX_TEXT) }),
                     note.author().to_string(),
                     instant(note.edited_at),
                 )
@@ -328,7 +398,7 @@ impl<'a, R: Records> Notes<'a, R> {
     pub async fn set_text(&self, key: &str, text: &str, at: u64) -> Result<NoteView, NotesError> {
         let unknown = || NotesError::Unknown(key.to_owned());
         let record = record_of(key, RecordKind::MergeableDocument).ok_or_else(unknown)?;
-        let operations = self.records.operations(&record).await?;
+        let operations = DataAccess::new(self.records).read_document(&record).await?;
         let note = Document::read::<NoteFormat>(record, &operations)
             .map(Note::from_document)
             .ok_or_else(unknown)?;
@@ -344,7 +414,11 @@ impl<'a, R: Records> Notes<'a, R> {
     }
 
     async fn read_back(&self, key: &str) -> Result<NoteView, NotesError> {
-        self.catch_up().await?;
+        let deliveries = self
+            .client
+            .deliver(&[event(CHANGED, &self.partition)])
+            .await?;
+        delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
         self.get(key)?.ok_or_else(|| {
             NotesError::Graph(GraphError::Unavailable(format!(
                 "note {key} was written and could not be read back"

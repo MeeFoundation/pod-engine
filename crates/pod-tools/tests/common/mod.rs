@@ -3,22 +3,43 @@
 // Each test binary uses its own subset of the helpers.
 #![allow(dead_code)]
 
+use std::sync::Arc;
+
 use anyhow::Result;
 use pdn_node::{IdentityService as _, PodId, PodsService as _, Runtime, SpawnOptions};
-use pod_tools::{Operation, PdnId, RecordKind, RecordRef, Records, RecordsError};
+use pod_tools::{Operation, PdnId, Pods, RecordKind, RecordRef, Records, RecordsError};
 
 /// One identity's access to one pod of a runtime.
-pub struct PodRecords<'a> {
-    pub runtime: &'a Runtime,
+pub struct PodRecords {
+    pub runtime: Arc<Runtime>,
     pub identity: PdnId,
     pub pod: PodId,
+}
+
+/// The one pod an identity of the runtime holds, as the materializations reach it.
+pub struct MemberPods {
+    pub runtime: Arc<Runtime>,
+    pub identity: PdnId,
+    pub pod: PodId,
+}
+
+impl Pods for MemberPods {
+    type Records = PodRecords;
+
+    fn records(&self, partition: &str) -> Option<PodRecords> {
+        (partition == self.pod.to_string()).then(|| PodRecords {
+            runtime: Arc::clone(&self.runtime),
+            identity: self.identity,
+            pod: self.pod,
+        })
+    }
 }
 
 fn failed(error: impl std::fmt::Display) -> RecordsError {
     RecordsError(error.to_string())
 }
 
-impl Records for PodRecords<'_> {
+impl Records for PodRecords {
     async fn place(&self, kind: RecordKind, payload: &[u8]) -> Result<RecordRef, RecordsError> {
         self.runtime
             .pods()
@@ -69,7 +90,7 @@ impl Records for PodRecords<'_> {
 
 /// A runtime hosting two members of one pod: the owner and a joined member.
 pub struct TwoMembers {
-    pub runtime: Runtime,
+    pub runtime: Arc<Runtime>,
     _storage: tempfile::TempDir,
     pub owner: PdnId,
     pub member: PdnId,
@@ -79,7 +100,7 @@ pub struct TwoMembers {
 impl TwoMembers {
     pub async fn new() -> Result<Self> {
         let storage = tempfile::tempdir()?;
-        let runtime = Runtime::spawn(SpawnOptions::on_directory(storage.path())).await?;
+        let runtime = Arc::new(Runtime::spawn(SpawnOptions::on_directory(storage.path())).await?);
         let owner = runtime.identity().create().await?;
         let member = runtime.identity().create().await?;
         let pod = runtime.pods().create(owner).await?;
@@ -94,11 +115,19 @@ impl TwoMembers {
         })
     }
 
-    pub fn records(&self, identity: PdnId) -> PodRecords<'_> {
+    pub fn records(&self, identity: PdnId) -> PodRecords {
         PodRecords {
-            runtime: &self.runtime,
+            runtime: Arc::clone(&self.runtime),
             identity,
             pod: self.pod,
         }
+    }
+
+    pub fn pods(&self, identity: PdnId) -> Arc<MemberPods> {
+        Arc::new(MemberPods {
+            runtime: Arc::clone(&self.runtime),
+            identity,
+            pod: self.pod,
+        })
     }
 }

@@ -10,7 +10,7 @@ use pod_tools::notes::{
 use pod_tools::{RecordKind, Records as _};
 use test_utils::eventually;
 
-async fn note_reading(records: &PodRecords<'_>, text: &str) -> Result<Option<Note>> {
+async fn note_reading(records: &PodRecords, text: &str) -> Result<Option<Note>> {
     let reads = |listed: &[Note]| listed.iter().any(|n| n.text([]).as_string() == text);
     let seen = eventually(|| async { Ok(reads(&notes::list(records).await?)) }).await?;
     if !seen {

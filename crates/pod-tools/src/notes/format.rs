@@ -118,8 +118,13 @@ impl Format for NoteFormat {
 
     fn decode(payload: &[u8]) -> Option<Decoded<Header, Batch>> {
         let mut reader = Reader::new(payload);
-        if reader.take(4)? != MAGIC || reader.byte()? != VERSION {
+        if reader.take(4)? != MAGIC {
             return None;
+        }
+        match reader.byte()? {
+            VERSION => {}
+            newer if newer > VERSION => return Some(Decoded::Newer),
+            _ => return None,
         }
         match reader.byte()? {
             0 => {

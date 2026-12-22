@@ -2,7 +2,9 @@
 //! is that format's header, and every reader folds the rest the same way. Spec: pod-docs,
 //! `components/mee-pdn/pod-tools/mergeable-documents`.
 
-use pdn_types::{PdnId, RecordKind, RecordRef};
+use pdn_types::{PdnId, RecordRef};
+
+use crate::access::DataAccess;
 
 use crate::records::{Operation, Records, RecordsError};
 
@@ -11,6 +13,8 @@ use crate::records::{Operation, Records, RecordsError};
 pub enum Decoded<H, O> {
     Header(H),
     Op(O),
+    /// An operation of the format written by a newer version than this one reads.
+    Newer,
 }
 
 /// A binary format of mergeable-document operations. An operation that does not decode is
@@ -33,6 +37,8 @@ pub struct Document<H, O> {
     /// The operations counted for nothing: off the format, a header by anyone but the placer, a
     /// header after the first.
     pub malformed: usize,
+    /// The operations written by a newer version of the format.
+    pub newer: usize,
 }
 
 impl<H, O> Document<H, O> {
@@ -45,6 +51,7 @@ impl<H, O> Document<H, O> {
         let mut header = None;
         let mut ops = Vec::new();
         let mut malformed = 0;
+        let mut newer = 0;
         for operation in operations {
             match F::decode(&operation.payload) {
                 Some(Decoded::Header(decoded))
@@ -53,6 +60,7 @@ impl<H, O> Document<H, O> {
                     header = Some(decoded);
                 }
                 Some(Decoded::Op(op)) => ops.push((operation.writer, op)),
+                Some(Decoded::Newer) => newer += 1,
                 Some(Decoded::Header(_)) | None => malformed += 1,
             }
         }
@@ -61,8 +69,17 @@ impl<H, O> Document<H, O> {
             header: header?,
             ops,
             malformed,
+            newer,
         })
     }
+}
+
+/// Whether the placer of `record` started it with an operation of a newer version of format `F`,
+/// so it reads as no document here.
+pub fn placed_newer<F: Format>(record: &RecordRef, operations: &[Operation]) -> bool {
+    operations
+        .iter()
+        .any(|o| o.writer == record.member && matches!(F::decode(&o.payload), Some(Decoded::Newer)))
 }
 
 /// Every mergeable-document of format `F` the pod holds. Each read costs every operation of
@@ -74,12 +91,10 @@ impl<H, O> Document<H, O> {
 pub async fn documents<F: Format>(
     records: &impl Records,
 ) -> Result<Vec<Document<F::Header, F::Op>>, RecordsError> {
+    let data = DataAccess::new(records);
     let mut found = Vec::new();
-    for record in records.list().await? {
-        if record.kind != RecordKind::MergeableDocument {
-            continue;
-        }
-        let operations = records.operations(&record).await?;
+    for record in data.documents().await? {
+        let operations = data.read_document(&record).await?;
         found.extend(Document::read::<F>(record, &operations));
     }
     Ok(found)

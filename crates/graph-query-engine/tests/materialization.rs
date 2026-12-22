@@ -7,7 +7,7 @@
 mod common;
 
 use common::*;
-use graph_query_engine::materialize::{About, KeyState, KeyWrite, Node, Relation};
+use graph_query_engine::materialize::{About, KeyState, KeyWrite, Node, Relation, ToolOntology};
 use graph_query_engine::{Direction, EntityQuery, Find, GraphError, TypeId};
 use serde_json::json;
 
@@ -267,7 +267,9 @@ fn a_client_reads_its_keys_and_their_revisions() {
 fn two_nodes_that_do_not_fit_are_left_out_and_the_other_ten_are_stored() {
     for threshold in [10, 1_000] {
         let g = open_with(|g| g.with_bulk_threshold(threshold));
+        g.clear_and_unregister(MEDS).unwrap();
         g.register(graph_query_engine::materialize::ToolOntology {
+            version: "1.0".into(),
             types: vec![
                 graph_query_engine::materialize::ToolType {
                     type_id: PET_MEDS.into(),
@@ -953,27 +955,63 @@ fn a_subject_is_named_by_its_own_node() {
     );
 }
 
-/// A kind registered again with another ontology keeps its keys, and its next write of a key is
-/// stored again under the new ontology rather than counted as unchanged; the same ontology again
-/// changes nothing.
+/// The same version and ontology registered again changes nothing; anything else is refused,
+/// naming the version held, until the client has left, and the new one starts with nothing.
 #[test]
-fn a_kind_registered_again_with_another_ontology_keeps_its_zone() {
+fn another_version_waits_for_the_old_one_to_leave() {
     let g = open();
     g.write_many(MEDS, meds(GINGER, 3)).unwrap();
     g.register(ontology(MEDS)).unwrap();
     assert_eq!(g.write_many(MEDS, meds(GINGER, 3)).unwrap().unchanged, 3);
 
+    let newer = ToolOntology {
+        version: "1.1".into(),
+        ..ontology(MEDS)
+    };
     let mut changed = ontology(MEDS);
     changed.types[0].embeddable = !changed.types[0].embeddable;
-    assert_ne!(changed, ontology(MEDS));
-    g.register(changed.clone()).unwrap();
+    for refused in [newer.clone(), changed] {
+        assert_eq!(
+            g.register(refused),
+            Err(GraphError::Registered {
+                kind: MEDS.into(),
+                version: "1.0".into()
+            })
+        );
+    }
+    assert_eq!(g.keys(MEDS, GINGER).unwrap().len(), 3);
+    g.clear_and_unregister(MEDS).unwrap();
+    g.register(newer.clone()).unwrap();
+    assert_eq!(g.keys(MEDS, GINGER).unwrap(), []);
     assert_eq!(
         g.ontologies().into_iter().find(|o| o.kind == MEDS),
-        Some(changed)
+        Some(newer)
     );
-    assert_eq!(g.keys(MEDS, GINGER).unwrap().len(), 3);
-    let again = g.write_many(MEDS, meds(GINGER, 3)).unwrap();
-    assert_eq!((again.unchanged, again.replaced), (0, 3));
+}
+
+/// A key stored with less than it was written keeps no revision, so a catch-up writes it again,
+/// loaded in bulk or key by key.
+#[test]
+fn a_partly_written_key_has_no_revision() {
+    for threshold in [1, 1_000] {
+        let g = open_with(|g| g.with_bulk_threshold(threshold));
+        let mut partial = note(GINGER, "n1", "alice", 1, "vet");
+        partial.revision = Some("4".into());
+        let mut extra = partial.nodes[0].clone();
+        extra.name = "extra".into();
+        extra.type_id = "no:Such:v1".into();
+        partial.nodes.push(extra);
+        let report = g.write(NOTES, partial).unwrap();
+        assert_eq!(report.left_out.len(), 1, "at {threshold}: {report:?}");
+        assert_eq!(
+            g.keys(NOTES, GINGER).unwrap(),
+            [KeyState {
+                key: "n1".into(),
+                revision: None
+            }],
+            "at {threshold}"
+        );
+    }
 }
 
 /// A client cleared and unregistered leaves nothing in any partition, and every other client's

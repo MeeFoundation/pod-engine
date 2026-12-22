@@ -275,10 +275,14 @@ pub struct ToolRelation {
     pub to_type: String,
 }
 
-/// A client's registration: its kind, which names its zone in every partition, and its ontology.
+/// A client's registration: its kind, which names its zone in every partition, its version and its
+/// ontology. A kind already registered takes no other version or ontology until it is
+/// unregistered.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolOntology {
     pub kind: String,
+    #[serde(default)]
+    pub version: String,
     pub types: Vec<ToolType>,
     #[serde(default)]
     pub relations: Vec<ToolRelation>,

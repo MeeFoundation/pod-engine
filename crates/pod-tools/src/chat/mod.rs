@@ -10,18 +10,31 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use graph_query_engine::materialize::{KeyWrite, Node, Report, ToolOntology, ToolType};
-use graph_query_engine::{Graph, GraphError, Handle, NodeView, PageRequest, TypeId};
-use pdn_types::RecordKind;
+use graph_query_engine::{
+    Client, Event, Graph, GraphError, Handle, Materializer, Materializing, NodeView, PageRequest,
+    TypeId,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::mergeable::Document;
+use crate::access::DataAccess;
+use crate::materialize::{bounded, delivered, event, Newer, Pods, RECORDS_CHANGED};
+use crate::mergeable::{placed_newer, Document};
 use crate::records::{Records, RecordsError};
 use crate::reflect::{instant, key_of, millis};
 use crate::MAX_ENTRY_PAYLOAD;
 
 /// Chat's client kind in the graph.
 pub const KIND: &str = "chat";
+/// Chat's version, registered with the graph.
+pub const VERSION: &str = "1.0.0";
+/// The type chat writes its messages as, which the host's ontology defines with a `content`
+/// field.
+pub const MESSAGE_TYPE: &str = "app:Message:v1";
+/// The event chat announces after a write of its own.
+pub const CHANGED: &str = "chat-changed";
+/// The longest text of a message the graph holds, in bytes.
+pub const MAX_TEXT: usize = 65_536;
 
 /// The revision of every message's key: a message, once in its document, never changes.
 const REVISION: &str = "1";
@@ -32,22 +45,58 @@ fn message_key(chat: &str, id: &str) -> String {
     format!("{chat}/{id}")
 }
 
-/// Registers chat with `graph`, its messages of `message_type`, a type of the host's ontology
-/// with a `content` field.
+/// Registers chat with `graph`: its version, its type, and its materialization, which the engine
+/// calls on [`CHANGED`] and [`RECORDS_CHANGED`] of the partitions chat is granted, reading the
+/// records through `pods`. Returns the count of newer operations each materialization found.
 ///
 /// # Errors
 ///
 /// Where the graph refuses the registration.
-pub fn register(graph: &Graph, message_type: &str) -> Result<(), GraphError> {
+pub fn register<P: Pods>(graph: &Graph, pods: Arc<P>) -> Result<Arc<Newer>, GraphError> {
     graph.register(ToolOntology {
         kind: KIND.to_owned(),
+        version: VERSION.to_owned(),
         types: vec![ToolType {
-            type_id: message_type.to_owned(),
+            type_id: MESSAGE_TYPE.to_owned(),
             extends: None,
             embeddable: true,
         }],
         relations: Vec::new(),
-    })
+    })?;
+    let newer = Arc::new(Newer::default());
+    graph.register_materializer(
+        KIND,
+        &[CHANGED, RECORDS_CHANGED],
+        Arc::new(Materialization {
+            pods,
+            newer: Arc::clone(&newer),
+        }),
+    )?;
+    Ok(newer)
+}
+
+struct Materialization<P> {
+    pods: Arc<P>,
+    newer: Arc<Newer>,
+}
+
+impl<P: Pods> Materializer for Materialization<P> {
+    fn materialize<'a>(
+        &'a self,
+        client: &'a Client,
+        partition: &'a str,
+        _events: &'a [Event],
+    ) -> Materializing<'a> {
+        Box::pin(async move {
+            let Some(records) = self.pods.records(partition) else {
+                return Ok(Report::default());
+            };
+            let chat = Chat::new(&records, client.clone(), partition).map_err(|e| e.to_string())?;
+            let (report, newer) = chat.materialize().await.map_err(|e| e.to_string())?;
+            self.newer.set(partition, newer);
+            Ok(report)
+        })
+    }
 }
 
 /// Why a message was not sent.
@@ -55,7 +104,7 @@ pub fn register(graph: &Graph, message_type: &str) -> Result<(), GraphError> {
 pub enum ChatError {
     #[error("a message has to say something: its text is blank")]
     Blank,
-    #[error("a message of {0} bytes is over the {MAX_ENTRY_PAYLOAD} one write takes")]
+    #[error("a message of {0} bytes is over the {MAX_TEXT} a message's text takes")]
     TooLarge(usize),
     #[error(transparent)]
     Graph(#[from] GraphError),
@@ -113,66 +162,79 @@ struct Held {
     document: Document<Header, Posted>,
 }
 
-/// Chat in one pod: written through `records`, read through the pod's partition of `graph`.
+/// Chat in one pod: written through `records`, materialized into the pod's partition of the graph
+/// by the engine, and read back from there.
 pub struct Chat<'a, R> {
     records: &'a R,
-    graph: Arc<Graph>,
+    client: Client,
     handle: Handle,
     partition: String,
-    message_type: String,
 }
 
 impl<'a, R: Records> Chat<'a, R> {
+    /// Chat in the pod of `partition`, through `client`, chat's way into the graph.
+    ///
+    /// # Errors
+    ///
+    /// Where chat is not granted the partition.
     pub fn new(
         records: &'a R,
-        graph: Arc<Graph>,
+        client: Client,
         partition: impl Into<String>,
-        message_type: impl Into<String>,
-    ) -> Self {
+    ) -> Result<Self, GraphError> {
         let partition = partition.into();
-        let handle = graph.handle([partition.clone()]);
-        Self {
+        let handle = client.handle_in([partition.clone()])?;
+        Ok(Self {
             records,
-            graph,
+            client,
             handle,
             partition,
-            message_type: message_type.into(),
-        }
+        })
     }
 
-    async fn documents(&self) -> Result<Vec<Held>, RecordsError> {
+    /// Every chat document the pod holds, and how many operations a newer version wrote.
+    async fn documents(&self) -> Result<(Vec<Held>, usize), RecordsError> {
         let mut found = Vec::new();
-        for record in self.records.list().await? {
-            if record.kind != RecordKind::MergeableDocument {
-                continue;
-            }
-            let operations = self.records.operations(&record).await?;
-            if let Some(document) = Document::read::<ChatFormat>(record, &operations) {
-                found.push(Held { document });
+        let mut newer = 0;
+        let data = DataAccess::new(self.records);
+        for record in data.documents().await? {
+            let operations = data.read_document(&record).await?;
+            match Document::read::<ChatFormat>(record, &operations) {
+                Some(document) => {
+                    newer += document.newer;
+                    found.push(Held { document });
+                }
+                None => newer += usize::from(placed_newer::<ChatFormat>(&record, &operations)),
             }
         }
-        Ok(found)
+        Ok((found, newer))
     }
 
     /// Brings chat's zone of the pod's partition in line with every chat document the pod
-    /// holds: each message is a key of its own, written once, when catch-up first finds it, so a
-    /// catch-up writes only the messages that are new.
+    /// holds: each message is a key of its own, written once, when it is first found, so a
+    /// materialization writes only the messages that are new. Also how a member's chat is
+    /// caught up with no event.
     ///
     /// # Errors
     ///
     /// Where the record store or the graph fails.
     pub async fn catch_up(&self) -> Result<Report, ChatError> {
-        let held_documents = self.documents().await?;
+        Ok(self.materialize().await?.0)
+    }
+
+    /// [`Chat::catch_up`], and the count of operations a newer version wrote.
+    async fn materialize(&self) -> Result<(Report, usize), ChatError> {
+        let (held_documents, newer) = self.documents().await?;
         let held: HashMap<String, Option<String>> = self
-            .graph
+            .client
             .keys(KIND, &self.partition)?
             .into_iter()
             .map(|k| (k.key, k.revision))
             .collect();
-        let standing = self.messages_of(&held_documents);
+        let standing = Self::messages_of(&held_documents);
         let mut removed = 0;
         for key in held.keys().filter(|k| !standing.contains_key(*k)) {
-            removed += self.graph.remove(KIND, &self.partition, key)?.removed;
+            removed += self.client.remove(KIND, &self.partition, key)?.removed;
         }
         let writes: Vec<KeyWrite> = standing
             .into_iter()
@@ -186,14 +248,14 @@ impl<'a, R: Records> Chat<'a, R> {
         let mut report = if writes.is_empty() {
             Report::default()
         } else {
-            self.graph.write_many(KIND, writes)?
+            self.client.write_many(KIND, writes)?
         };
         report.removed += removed;
-        Ok(report)
+        Ok((report, newer))
     }
 
     /// Every message the chat documents hold, as its key and its node.
-    fn messages_of(&self, documents: &[Held]) -> HashMap<String, Node> {
+    fn messages_of(documents: &[Held]) -> HashMap<String, Node> {
         let mut messages = HashMap::new();
         for held in documents {
             let chat = key_of(&held.document.record);
@@ -204,15 +266,16 @@ impl<'a, R: Records> Chat<'a, R> {
                 if messages.contains_key(&key) {
                     continue;
                 }
+                let text = bounded(&posted.text, MAX_TEXT);
                 let value = match posted.reply_to {
                     Some(reply_to) => {
-                        json!({ "content": posted.text, "reply_to": reply_to.to_string() })
+                        json!({ "content": text, "reply_to": reply_to.to_string() })
                     }
-                    None => json!({ "content": posted.text }),
+                    None => json!({ "content": text }),
                 };
                 let node = Node::new(
                     id,
-                    &self.message_type,
+                    MESSAGE_TYPE,
                     value,
                     writer.to_string(),
                     instant(posted.at),
@@ -224,8 +287,9 @@ impl<'a, R: Records> Chat<'a, R> {
     }
 
     /// Sends `text` into the pod's chat, written `at` milliseconds since 1970: appended to the
-    /// chat document placed first, or to a new one where the pod holds none; then caught up and
-    /// read back from the graph, so the writer reads its own message.
+    /// chat document placed first, or to a new one where the pod holds none; announced to the
+    /// engine, which materializes it, and read back from the graph, so the writer reads its own
+    /// message.
     ///
     /// # Errors
     ///
@@ -244,28 +308,30 @@ impl<'a, R: Records> Chat<'a, R> {
             text: text.to_owned(),
         };
         let payload = encode_message(&posted).ok_or(ChatError::Blank)?;
-        if payload.len() > MAX_ENTRY_PAYLOAD {
-            return Err(ChatError::TooLarge(payload.len()));
+        if text.len() > MAX_TEXT || payload.len() > MAX_ENTRY_PAYLOAD {
+            return Err(ChatError::TooLarge(text.len()));
         }
+        let data = DataAccess::new(self.records);
         let first = self
             .documents()
             .await?
+            .0
             .into_iter()
             .map(|h| (h.document.header.at, h.document.record))
             .min();
         let record = match first {
             Some((_, record)) => record,
             None => {
-                self.records
-                    .place(
-                        RecordKind::MergeableDocument,
-                        &encode_header(&Header { at }),
-                    )
+                data.start_chat_archive(&encode_header(&Header { at }))
                     .await?
             }
         };
-        self.records.append(&record, &payload).await?;
-        self.catch_up().await?;
+        data.archive_message(&record, &payload).await?;
+        let deliveries = self
+            .client
+            .deliver(&[event(CHANGED, &self.partition)])
+            .await?;
+        delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
         self.get(&key_of(&record), &posted.id.to_string())?
             .ok_or_else(|| {
                 ChatError::Graph(GraphError::Unavailable(format!(
@@ -284,7 +350,7 @@ impl<'a, R: Records> Chat<'a, R> {
     pub fn window(&self, limit: usize, offset: usize) -> Result<Window, GraphError> {
         let page = self.handle.page(&PageRequest {
             kind: Some(KIND.to_owned()),
-            type_id: Some(TypeId::new(&self.message_type)),
+            type_id: Some(TypeId::new(MESSAGE_TYPE)),
             newest_first: true,
             offset,
             limit,
