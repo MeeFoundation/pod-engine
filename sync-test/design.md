@@ -1,6 +1,6 @@
 # Sync reliability test: one phone in a pod
 
-Design draft, 2026-10-07. It replaces the grant-based draft kept in `grants-era/`: data now moves between people through a pod, so the test measures a pod.
+Design draft, 2026-10-07. It replaces an earlier grant-based draft: data now moves between people through a pod, so the test measures a pod.
 
 ## Summary
 
@@ -251,13 +251,13 @@ Every number is computed from the journal, the event logs and the final listings
 To confirm or build in the code:
 
 - One successful record-store session leaves both sides holding the union of their frozen views, whichever side dialed, the relay case included. No test isolates one session: `pod_delivery.rs` waits for convergence. This is step 0.
-- The replica applies an insert, timestamp included, before any session freezes its view — confirmed for the data store in the grant-era step 0, and the same actor serves the pod stores.
+- The replica applies an insert, timestamp included, before any session freezes its view — confirmed earlier for the data store, and the same actor serves the pod stores.
 - The dialing side sends `Abort` when its exchange fails, instead of closing cleanly (the `session-outcome` change).
 - An event subscription for a pod store of one hosted identity, a record view with verdicts, and a pod-interval setting in `pdn-node-http` and in the facade's test build: none exists today (the `sync-observation` change, revised for pods).
 - A node on `Connectivity::Direct` puts its LAN address in a pod invite, and a phone node on `for_product` joins through it.
 - iroh tells per remote node whether the connection is direct or relayed.
 
-To confirm in the tools, unchanged from the grant-era draft: `devicectl` launch environment and container copy, Local Network permission across relaunch and directory deletion, pf rules and counters, the macOS application firewall.
+To confirm in the tools: `devicectl` launch environment and container copy, Local Network permission across relaunch and directory deletion, pf rules and counters, the macOS application firewall.
 
 **Build order.** Each step is usable on its own, and the phone arrives last:
 

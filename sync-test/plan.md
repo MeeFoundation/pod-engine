@@ -1,6 +1,6 @@
 # Sync reliability test: implementation plan
 
-This plan builds two things over one observation surface: the load tests `load.md` describes (first), and the reliability test `design.md` describes (after them). It replaces the grant-based plan kept in `grants-era/plan.md` and fixes the interfaces the tasks share before any of them starts.
+This plan builds two things over one observation surface: the load tests `load.md` describes (first), and the reliability test `design.md` describes (after them). It replaces an earlier grant-based plan and fixes the interfaces the tasks share before any of them starts.
 
 Every measurement runs on release builds: `pdn-node-http` built with `--release` and the `observation` feature, and the phone's test build in its release configuration. The coordinator refuses a debug build.
 
@@ -10,7 +10,6 @@ Every measurement runs on release builds: `pdn-node-http` built with `--release`
 - The PDN workspace is `mee-pdn-linking-devices-v4/`. The spec tree is `mee-pdn/pod-docs/` (a sibling checkout on branch `linking-devices-v4`). `pdn-app/` and `pdn-sdk/` are repositories of their own inside the workspace.
 - A behaviour change of `pdn-store`, `data-layer`, `pdn-node`, `pdn-node-http`, `pdn-mobile` or `pdn-app` is specified in an OpenSpec change in `pod-docs` first, and its code is written only after a person approves that change. A test, or a `test-util` passthrough that changes no behaviour, needs no change.
 - Workspace rules apply as written in the root `CLAUDE.md`: tests through `just`, code comments brief and present tense, every test with a doc comment that opens with the case, paired denials, a flaky-test stress pass after a change that touches sync, Python stdlib-only and run as `python3 -I` with the isolated-mode guard.
-- `grants-era/` is reference only: nothing there is run, copied or extended.
 
 ## What changed from the grant-era plan
 
@@ -71,7 +70,7 @@ Unchanged from the grant-era plan: the `session-outcome` change in `pod-docs`, t
 
 ## Step 1 — network spike (a person, with the phone)
 
-As in the grant-era plan, with one addition: the phone joins a pod on an invite minted by a `pdn-node-http` on `PDN_CONNECTIVITY=direct` bound to the LAN, and lists a record placed there. Written into `spike.md` as it is done.
+By hand: the phone joins a pod on an invite minted by a `pdn-node-http` on `PDN_CONNECTIVITY=direct` bound to the LAN and lists a record placed there; the application takes its environment from `xcrun devicectl device process launch`; the coordinator reaches a server on the phone's loopback. Done on 2026-10-15: all three hold, the loopback through a usbmux tunnel (`iproxy`) and not through the phone's local network address, and the phone's clock ran 52 ms behind the laptop's, so test P corrects latency by a clock sample taken over the cable (`load.md`, test P).
 
 ## Step 2 — observation surface
 
