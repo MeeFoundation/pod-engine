@@ -1,0 +1,9 @@
+# The pipeline's tool archives (scripts/ci-tools.sh), rewritten by
+# `just tool-checksums` after a version in tools.toml moves.
+409044617b6f06517c1035e55ca38c8c856ff8b650e41bc2aa1ef82d5903a23e  just-1.59.0-x86_64-unknown-linux-musl.tar.gz
+6574cea774ed4cae12e24b6aa11857de33e80dab4667cf628fd5840df96a2a9d  just-1.59.0-aarch64-apple-darwin.tar.gz
+b0959bc64232974224cf9fb22c915845398c0e8668fa7831eb5b43fb1eef781f  cargo-nextest-0.9.150-x86_64-unknown-linux-gnu.tar.gz
+82a759b4d218d38359424196ab244c470e8f7c7d149c814fbbeef4d67c3c301a  cargo-nextest-0.9.150-universal-apple-darwin.tar.gz
+9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz
+fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3  cargo-deny-0.20.2-aarch64-apple-darwin.tar.gz
+b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c  cargo-fuzz-0.13.2-x86_64-unknown-linux-musl.tar.gz

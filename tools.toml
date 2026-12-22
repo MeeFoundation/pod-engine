@@ -2,7 +2,9 @@
 # setup-tooling` installs every one; the pipeline installs the ones a job
 # names through .github/actions/install-tools. .devcontainer/Dockerfile.app
 # builds without the workspace and repeats them, which `just check` compares.
-# One `name = "version"` per line: both readers take it apart with awk.
+# The pipeline checks each archive against tools.sha256: after a version here
+# moves, `just tool-checksums` rewrites it, and `just check` fails until then.
+# One `name = "version"` per line: scripts/tool-specs.sh takes it apart with awk.
 just = "1.59.0"
 cargo-nextest = "0.9.150"
 cargo-deny = "0.20.2"
