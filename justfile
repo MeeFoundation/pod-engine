@@ -29,6 +29,13 @@ build-watch:
 _check-devcontainer-tools:
   @sh scripts/check-devcontainer-tools.sh
 
+_check-tool-checksums:
+  @sh scripts/ci-tools.sh check
+
+# Rewrite tools.sha256 for the versions tools.toml pins: downloads every archive the pipeline installs
+tool-checksums:
+  @sh scripts/ci-tools.sh checksums
+
 # Install local developer tooling: the pinned toolchain (rust-toolchain.toml) and the tools tools.toml pins
 setup-tooling:
   @sh scripts/setup-tooling.sh
@@ -218,7 +225,7 @@ audit:
   cargo deny check
 
 # Lint and type-check without modifying files
-check: _check-devcontainer-tools
+check: _check-devcontainer-tools _check-tool-checksums
   #!/bin/sh
   set -eux
   cargo fmt --all -- --check

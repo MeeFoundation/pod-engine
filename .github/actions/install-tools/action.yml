@@ -1,5 +1,5 @@
 name: Install tools
-description: Install the named tools at the versions tools.toml pins. Needs the checkout.
+description: Install the named tools at the versions tools.toml pins, each archive checked against tools.sha256. Needs the checkout.
 inputs:
   tools:
     description: Space-separated crate names, as tools.toml keys them
@@ -7,21 +7,11 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Read the versions from tools.toml
-      id: versions
+    - name: Install
       shell: bash
       env:
         TOOLS: ${{ inputs.tools }}
       run: |
-        specs=""
-        for tool in $TOOLS; do
-          version="$(awk -F'"' -v k="$tool" '$1 ~ "^" k " *= *$" { print $2 }' "$GITHUB_WORKSPACE/tools.toml")"
-          [ -n "$version" ] || { echo "tools.toml pins no $tool"; exit 1; }
-          specs="${specs:+$specs,}$tool@$version"
-        done
-        echo "specs=$specs" >> "$GITHUB_OUTPUT"
-
-    - name: Install
-      uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-      with:
-        tool: ${{ steps.versions.outputs.specs }}
+        dir="$RUNNER_TEMP/tools"
+        sh "$GITHUB_WORKSPACE/scripts/ci-tools.sh" install "$dir" $TOOLS
+        echo "$dir" >> "$GITHUB_PATH"
