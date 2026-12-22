@@ -2,7 +2,7 @@
 //! the graph, where its readers read it. Notes are mergeable-documents folded into one text on
 //! every reader ([`notes`]); chat is the messages of a pod's chat documents ([`chat`]); Info keeps
 //! claims, typed by the ontology ([`info`]). Each reaches a pod's record store
-//! through [`Records`], which the host implements. Spec: mia-docs,
+//! through [`Records`], which the host implements. Spec: pod-docs,
 //! `components/mee-pdn/pod-tools`.
 
 mod bytes;

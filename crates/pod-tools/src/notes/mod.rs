@@ -1,5 +1,5 @@
 //! Notes: texts a pod's members edit together, each a mergeable-document whose operations are
-//! batches of edits, folded and reflected into notes' zone of the graph. Spec: mia-docs, `components/mee-pdn/pod-tools/notes`.
+//! batches of edits, folded and reflected into notes' zone of the graph. Spec: pod-docs, `components/mee-pdn/pod-tools/notes`.
 
 mod edit;
 mod fold;

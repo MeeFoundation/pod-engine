@@ -1,4 +1,4 @@
-# Note operations (mia-docs, components/mee-pdn/pod-tools/notes): one per line, a name and the
+# Note operations (pod-docs, components/mee-pdn/pod-tools/notes): one per line, a name and the
 # payload in hex. A name starting "malformed" is refused; any other decodes to the operation the
 # tests name the same way and encodes back to these bytes. Batch ids are 01, 02, 03 or 04
 # followed by fifteen zero bytes. Every implementation of the format reads these bytes alike.

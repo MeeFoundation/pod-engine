@@ -1,6 +1,6 @@
 //! Info: claims, each about a subject and carrying one value of an ontology type. Info writes a
 //! claim as a record of the platform's claim kind and reflects every claim the pod holds into
-//! its zone of the graph, its subjects into a zone of their own. Spec: mia-docs,
+//! its zone of the graph, its subjects into a zone of their own. Spec: pod-docs,
 //! `components/mee-pdn/pod-tools/info`.
 
 mod form;

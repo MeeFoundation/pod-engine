@@ -1,5 +1,5 @@
 //! Mergeable-documents of a format: a document is of a format when its placer's first operation
-//! is that format's header, and every reader folds the rest the same way. Spec: mia-docs,
+//! is that format's header, and every reader folds the rest the same way. Spec: pod-docs,
 //! `components/mee-pdn/pod-tools/mergeable-documents`.
 
 use pdn_types::{PdnId, RecordKind, RecordRef};
