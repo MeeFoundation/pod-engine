@@ -16,7 +16,7 @@ use iroh::{
     Endpoint, EndpointId, RelayMap, RelayMode, SecretKey,
 };
 use iroh_blobs::store::{GcConfig, ProtectCb, ProtectOutcome};
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use n0_error::Result;
 use pdn_store::{
     api::{Doc, DocsApi},

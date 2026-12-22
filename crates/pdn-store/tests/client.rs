@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use iroh_gossip::net::Gossip;
+use iroh_gossip::Gossip;
 use pdn_store::{
     api::Doc,
     filter::{SessionAccess, SessionAccessProvider},
