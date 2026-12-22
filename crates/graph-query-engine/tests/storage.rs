@@ -1,5 +1,5 @@
 //! Storage: the graph and its vector indexes kept in the directory the library client names, and
-//! what survives a restart (mia-docs, `graph-query-engine/storage`).
+//! what survives a restart (pod-docs, `graph-query-engine/storage`).
 
 // Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
 #![allow(clippy::expect_used)]

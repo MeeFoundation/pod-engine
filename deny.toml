@@ -15,7 +15,7 @@ unmaintained = "workspace"
 # One advisory by its id, while its vulnerability reaches none of our builds
 # and its fix sits in the quarantine; the reason opens with the first day,
 # UTC, the entry no longer holds (scripts/check-deny-ignores.py,
-# code-practices/dependency-updates.md in mia-docs).
+# code-practices/dependency-updates.md in pod-docs).
 ignore = []
 
 [licenses]

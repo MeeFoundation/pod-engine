@@ -7,8 +7,8 @@ Every measurement runs on release builds: `pdn-node-http` built with `--release`
 ## Ground rules for every task
 
 - No git state changes in any repository: a person commits. Read-only git is fine.
-- The PDN workspace is `mee-pdn-linking-devices-v4/`. The spec tree is `mee-pdn/mia-docs/` (a sibling checkout on branch `linking-devices-v4`). `pdn-app/` and `pdn-sdk/` are repositories of their own inside the workspace.
-- A behaviour change of `pdn-store`, `data-layer`, `pdn-node`, `pdn-node-http`, `pdn-mobile` or `pdn-app` is specified in an OpenSpec change in `mia-docs` first, and its code is written only after a person approves that change. A test, or a `test-util` passthrough that changes no behaviour, needs no change.
+- The PDN workspace is `mee-pdn-linking-devices-v4/`. The spec tree is `mee-pdn/pod-docs/` (a sibling checkout on branch `linking-devices-v4`). `pdn-app/` and `pdn-sdk/` are repositories of their own inside the workspace.
+- A behaviour change of `pdn-store`, `data-layer`, `pdn-node`, `pdn-node-http`, `pdn-mobile` or `pdn-app` is specified in an OpenSpec change in `pod-docs` first, and its code is written only after a person approves that change. A test, or a `test-util` passthrough that changes no behaviour, needs no change.
 - Workspace rules apply as written in the root `CLAUDE.md`: tests through `just`, code comments brief and present tense, every test with a doc comment that opens with the case, paired denials, a flaky-test stress pass after a change that touches sync, Python stdlib-only and run as `python3 -I` with the isolated-mode guard.
 - `grants-era/` is reference only: nothing there is run, copied or extended.
 
@@ -20,7 +20,7 @@ Every measurement runs on release builds: `pdn-node-http` built with `--release`
 - The unnudged listing goes: no pod read nudges a sync. The reconcile-interval setting becomes a pod-interval setting.
 - Task 0a's `crates/pdn-node/tests/scoped_session.rs` and its two passthroughs (`read_unnudged`, `sync_scoped_once`) prove the grant path, not this test's. They stay as uncommitted work for a person to keep or drop; nothing below builds on them.
 - Task 0b and the `session-outcome` change stand as they are: they are about the store's session reporting, which pods use unchanged.
-- The `sync-observation` change in `mia-docs` was written for a grant-imported replica and is revised (task 2a).
+- The `sync-observation` change in `pod-docs` was written for a grant-imported replica and is revised (task 2a).
 
 ## Shared interfaces
 
@@ -67,7 +67,7 @@ Done when: the test passes under stress, the broken run fails, and the report re
 
 ### Task 0b: the dialer aborts a failed exchange
 
-Unchanged from the grant-era plan: the `session-outcome` change in `mia-docs`, then the fix in `crates/pdn-store/src/net.rs` with a test that fails without it, after a person approves the change.
+Unchanged from the grant-era plan: the `session-outcome` change in `pod-docs`, then the fix in `crates/pdn-store/src/net.rs` with a test that fails without it, after a person approves the change.
 
 ## Step 1 — network spike (a person, with the phone)
 
@@ -77,7 +77,7 @@ As in the grant-era plan, with one addition: the phone joins a pod on an invite 
 
 ### Task 2a: revise the OpenSpec change `sync-observation`
 
-In `mia-docs/openspec/changes/sync-observation/`, rewritten for pods, following `mia-docs`' own `CLAUDE.md` and `.claude/rules/openspec.md`, with its sweep of the active changes (`mobile-host-surface`, `mobile-demo-app`, the `pods-*` follow-ups):
+In `pod-docs/openspec/changes/sync-observation/`, rewritten for pods, following `pod-docs`' own `CLAUDE.md` and `.claude/rules/openspec.md`, with its sweep of the active changes (`mobile-host-surface`, `mobile-demo-app`, the `pods-*` follow-ups):
 
 - `pdn-store` and `data-layer`: the ordering guarantee and the loss bound of the event record, `error_kind` and the sent and received counts on the session event, the session id, the `closed` event when a store is forgotten.
 - `pdn-node`, behind `test-util`: a subscription to both stores of one pod for one hosted identity yielding the event record; the record view with verdicts (`pod_record_view_for_test` exists and returns `RecordView`).

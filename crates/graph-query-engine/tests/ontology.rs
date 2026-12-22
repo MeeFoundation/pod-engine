@@ -1,5 +1,5 @@
 //! The ontology registry: the types the graph is typed by, and the check of a value against its
-//! type (mia-docs, `graph-query-engine/ontology-registry`).
+//! type (pod-docs, `graph-query-engine/ontology-registry`).
 
 // Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
 #![allow(clippy::expect_used)]
@@ -24,7 +24,7 @@ fn refusal(db: &Graph, type_id: &str, value: &serde_json::Value) -> String {
     .to_string()
 }
 
-/// The application ontology loads on top of mia-ontologies, whose types stay beside it.
+/// The application ontology loads on top of elepod-ontologies, whose types stay beside it.
 #[test]
 fn the_application_ontology_loads_on_top_of_mia_ontologies() {
     let platform = platform();
@@ -47,7 +47,7 @@ fn the_application_ontology_loads_on_top_of_mia_ontologies() {
     }
     assert!(
         types.contains(&"mee:PetMedicationRecord:v1"),
-        "mia-ontologies' types beside them"
+        "elepod-ontologies' types beside them"
     );
     assert!(
         mee()
@@ -55,7 +55,7 @@ fn the_application_ontology_loads_on_top_of_mia_ontologies() {
             .types
             .iter()
             .all(|t| !t.type_id.starts_with("app:")),
-        "mia-ontologies alone holds no app: type"
+        "elepod-ontologies alone holds no app: type"
     );
 }
 

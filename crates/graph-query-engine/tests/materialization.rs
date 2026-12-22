@@ -1,5 +1,5 @@
 //! The materialization interface: how a client registers and writes its data into the engine, and
-//! what the engine does with it (mia-docs, `graph-query-engine/materialization-interface`).
+//! what the engine does with it (pod-docs, `graph-query-engine/materialization-interface`).
 
 // Helpers too: clippy's `allow-expect-in-tests` misses one outside a `#[test]` function.
 #![allow(clippy::expect_used)]

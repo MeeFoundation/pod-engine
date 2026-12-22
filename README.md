@@ -20,22 +20,22 @@ Prerequisites on the host: Docker, and an editor with devcontainer support (VS C
 
 To work with this project in a devcontainer, see [.devcontainer/README.md](.devcontainer/README.md) for token configuration instructions.
 
-### `mia-docs` setup
+### `pod-docs` setup
 
-Clone it into the repository root — specs and code practices are referenced as `mia-docs/...` from there, and `.gitignore` keeps the checkout out of this repository:
+Clone it into the repository root — specs and code practices are referenced as `pod-docs/...` from there, and `.gitignore` keeps the checkout out of this repository:
 
 ```sh
 # From the repository root
-git clone git@github.com:MeeFoundation/mia-docs.git
+git clone git@github.com:MeeFoundation/pod-docs.git
 ```
 
-### `mia-ontologies` setup (optional)
+### `elepod-ontologies` setup (optional)
 
-The product's data model — pods, graphs, DataBooks — that the pods design works from. Clone it into the repository root beside `mia-docs` when you need it; `.gitignore` keeps the checkout out of this repository:
+The product's data model — pods, graphs, DataBooks — that the pods design works from. Clone it into the repository root beside `pod-docs` when you need it; `.gitignore` keeps the checkout out of this repository:
 
 ```sh
 # From the repository root
-git clone git@github.com:MeeFoundation/mia-ontologies.git
+git clone git@github.com:MeeFoundation/elepod-ontologies.git
 ```
 
 ## Development
