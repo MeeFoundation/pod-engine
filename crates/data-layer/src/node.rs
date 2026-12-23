@@ -18,6 +18,7 @@ use futures_lite::{FutureExt, StreamExt};
 use iroh::{
     endpoint::{default_relay_mode, presets, Connection, QuicTransportConfig, VarInt},
     protocol::{AcceptError, DynProtocolHandler, ProtocolHandler, Router},
+    tls::default_provider,
     Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, Watcher as _,
 };
 use iroh_blobs::{
@@ -37,6 +38,7 @@ use pdn_store::{
 };
 use pdn_types::{NodeId, PdnId, PodId, RecordRef};
 use rand::seq::SliceRandom as _;
+use rustls::{crypto::CryptoProvider, NamedGroup};
 use tokio::sync::watch;
 use tokio_util::task::TaskTracker;
 
@@ -3562,6 +3564,17 @@ async fn prepare_storage(
     Ok((Some(key), Some(lock), Some(Arc::new(book))))
 }
 
+/// iroh's provider with X25519MLKEM768 as its only key exchange, for peers,
+/// relays and address lookup alike. A build whose provider lacks the group
+/// ends with none, and rustls refuses the bind.
+fn post_quantum_provider() -> Arc<CryptoProvider> {
+    let mut provider = Arc::unwrap_or_clone(default_provider());
+    provider
+        .kx_groups
+        .retain(|group| group.name() == NamedGroup::X25519MLKEM768);
+    Arc::new(provider)
+}
+
 /// If `PDN_BIND_ADDR` holds an IP address the endpoint binds it with an
 /// ephemeral port (the just recipes set `127.0.0.1` to keep test traffic on
 /// loopback); unset, all interfaces. Only the widest `connectivity` takes
@@ -3579,7 +3592,9 @@ async fn bind_endpoint(
         }
         Connectivity::RelaysAndAddressLookup => Endpoint::builder(presets::N0),
     };
+    // After the preset, which sets a provider of its own.
     let builder = builder
+        .crypto_provider(post_quantum_provider())
         .path_selector(std::sync::Arc::new(
             crate::path_selector::ReceivingPathSelector,
         ))

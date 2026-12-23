@@ -1183,6 +1183,7 @@ dependencies = [
  "pdn-types",
  "rand",
  "redb",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
