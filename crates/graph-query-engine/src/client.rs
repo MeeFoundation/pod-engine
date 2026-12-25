@@ -1,10 +1,10 @@
 //! A client's own way into the graph, held to the partitions the application granted it, and the
 //! materializations the engine calls on the events it is given.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::graph::{Graph, Handle};
 use crate::materialize::{KeyState, KeyWrite, Report};
@@ -42,6 +42,9 @@ pub struct Delivery {
 
 /// The event types a materialization is registered for, and the materialization.
 pub(crate) type Registered = (Vec<String>, Arc<dyn Materializer>);
+
+/// The lock each client's materialization of each partition runs under.
+pub(crate) type Runs = Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
 
 /// A client of the graph: it reads through handles held to its grant, and writes and announces
 /// only there, into the zones of its own name (`info`, and `info:subjects`).
@@ -234,7 +237,8 @@ impl Graph {
 
     /// Call every materialization registered for the events' types, once for each partition those
     /// events name and its client is granted, one after another. One that fails does not stop the
-    /// others.
+    /// others. A call waits while the same client's materialization of the same partition runs, so
+    /// a materialization delivers no event of its own partition.
     pub async fn deliver(self: &Arc<Self>, events: &[Event]) -> Vec<Delivery> {
         let registered: Vec<(String, Registered)> = self
             .materializers
@@ -263,6 +267,8 @@ impl Graph {
                 if events.is_empty() {
                     continue;
                 }
+                let run = self.run_of(&kind, partition);
+                let _running = run.lock().await;
                 let result = materializer.materialize(&client, partition, &events).await;
                 deliveries.push(Delivery {
                     kind: kind.clone(),
@@ -272,5 +278,13 @@ impl Graph {
             }
         }
         deliveries
+    }
+
+    fn run_of(&self, kind: &str, partition: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(
+            runs.entry((kind.to_owned(), partition.to_owned()))
+                .or_default(),
+        )
     }
 }

@@ -1,6 +1,6 @@
 //! An editor's changes, gathered into batches, and the text they fold into.
 
-use pod_tools::notes::{BatchId, Change, CharId, NoteRef, Step, Style, Text, Typing};
+use pod_tools::notes::{Batch, BatchId, Change, CharId, NoteRef, Span, Step, Style, Text, Typing};
 
 fn typed(typing: &mut Typing, shown: &Text, after: NoteRef, text: &str) {
     typing.change(
@@ -144,4 +144,87 @@ fn a_new_text_becomes_one_replace_of_what_changed() {
     typing.change(&shown, &shorter, BatchId::random);
     let second = typing.take(2).expect("a batch");
     assert_eq!(Text::fold([&first, &second]).as_string(), "Help world");
+}
+
+/// Many spans laid over one long text delete and style it as one span would, at the cost of one:
+/// taken apart one by one, these would be 2,000,000,000 characters.
+#[test]
+fn spans_laid_over_one_another_cost_no_more_than_one() {
+    let written = BatchId([1; 16]);
+    let text = "a".repeat(200_000);
+    let over = |from: u32, to: u32| Span {
+        batch: written,
+        from,
+        to,
+    };
+    let insert = Batch {
+        id: written,
+        at: 0,
+        steps: vec![Step::Insert {
+            lamport: 1,
+            parent: NoteRef::Start,
+            style: Style::PLAIN,
+            text,
+        }],
+    };
+    let spans: Vec<Span> = (0..10_000).map(|_| over(0, 199_990)).collect();
+    let bold = |lamport, on| Step::Restyle {
+        lamport,
+        attribute: Style::BOLD,
+        on,
+        spans: spans.clone(),
+    };
+    let edits = Batch {
+        id: BatchId([2; 16]),
+        at: 0,
+        steps: vec![
+            bold(2, true),
+            bold(3, false),
+            Step::Restyle {
+                lamport: 4,
+                attribute: Style::BOLD,
+                on: true,
+                spans: vec![over(199_980, 200_000)],
+            },
+            Step::Delete((0..10_000).map(|_| over(0, 199_970)).collect()),
+        ],
+    };
+    let folded = Text::fold([&insert, &edits]);
+    assert_eq!(folded.chars.len(), 30);
+    let bolds: Vec<bool> = folded
+        .chars
+        .iter()
+        .map(|c| c.style.contains(Style::BOLD))
+        .collect();
+    assert_eq!(bolds, [vec![false; 10], vec![true; 20]].concat());
+}
+
+/// Typing after a step that holds the greatest Lamport value there is takes that value too.
+#[test]
+fn typing_after_the_greatest_lamport_value_stays_at_it() {
+    let written = Batch {
+        id: BatchId([1; 16]),
+        at: 0,
+        steps: vec![Step::Insert {
+            lamport: u64::MAX,
+            parent: NoteRef::Start,
+            style: Style::PLAIN,
+            text: "a".to_owned(),
+        }],
+    };
+    let shown = Text::fold([&written]);
+    let mut typing = Typing::default();
+    typed(&mut typing, &shown, NoteRef::Start, "b");
+    let batch = typing.take(1).expect("a batch");
+    assert!(
+        matches!(
+            batch.steps.as_slice(),
+            [Step::Insert {
+                lamport: u64::MAX,
+                ..
+            }]
+        ),
+        "{:?}",
+        batch.steps
+    );
 }

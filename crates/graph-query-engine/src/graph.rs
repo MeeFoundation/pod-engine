@@ -52,6 +52,8 @@ pub struct Graph {
     /// The partitions each client is granted, for as long as the graph is open.
     pub(crate) grants: RwLock<HashMap<String, Vec<String>>>,
     pub(crate) materializers: RwLock<BTreeMap<String, crate::client::Registered>>,
+    /// One run at a time of each client's materialization in each partition.
+    pub(crate) runs: crate::client::Runs,
     clients: RwLock<BTreeMap<String, ToolOntology>>,
     cache: Mutex<Cache>,
     faults: Faults,
@@ -340,6 +342,7 @@ impl Graph {
             clients: RwLock::new(clients),
             grants: RwLock::default(),
             materializers: RwLock::default(),
+            runs: Mutex::default(),
             cache: Mutex::new(Cache::default()),
             faults,
             gate: RwLock::new(()),
@@ -421,9 +424,8 @@ impl Graph {
 
     // ------------------------------------------------------------ clients
 
-    /// Register a client, kept with the graph. Registering a kind again replaces its ontology and
-    /// keeps its zones: whether the new ontology still fits the data the kind holds, and moving
-    /// that data to it, is the client's.
+    /// Register a client, kept with the graph. Registering a kind again with the version and
+    /// ontology it holds changes nothing; any other registration of it is refused.
     pub fn register(&self, ontology: ToolOntology) -> GraphResult<()> {
         if ontology.kind.is_empty() {
             return Err(GraphError::InvalidName(ontology.kind));
@@ -460,36 +462,53 @@ impl Graph {
     }
 
     /// Take out everything a client wrote, in every partition, and unregister it, in one
-    /// transaction; a kind already unregistered has what it left taken out. What other clients
-    /// wrote stays, a relation or a claim of theirs that led into its zones included.
+    /// transaction: `kind` and the kinds registered under it (`kind:…`). A kind already
+    /// unregistered has what it left taken out. What other clients wrote stays, a relation or a
+    /// claim of theirs that led into its zones included.
     pub fn clear_and_unregister(&self, kind: &str) -> GraphResult<()> {
         self.unregistering(kind, true)
     }
 
     fn unregistering(&self, kind: &str, clear: bool) -> GraphResult<()> {
         let (_writing, conn) = self.begin_write()?;
+        let mut kinds = vec![kind.to_owned()];
+        if clear {
+            let under = format!("{kind}:");
+            kinds.extend(
+                self.clients
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .keys()
+                    .filter(|k| k.starts_with(&under))
+                    .cloned(),
+            );
+        }
         db::in_transaction(&conn, |conn| {
-            if clear {
-                for (zone, _) in db::zones_of(conn, kind)? {
-                    db::clear_zone(conn, &zone)?;
+            for kind in &kinds {
+                if clear {
+                    for (zone, _) in db::zones_of(conn, kind)? {
+                        db::clear_zone(conn, &zone)?;
+                    }
                 }
+                db::run(
+                    conn,
+                    "MATCH (c:Client) WHERE c.kind = $kind DELETE c;",
+                    vec![("kind", db::s(kind))],
+                )?;
             }
-            db::run(
-                conn,
-                "MATCH (c:Client) WHERE c.kind = $kind DELETE c;",
-                vec![("kind", db::s(kind))],
-            )?;
             Ok(())
         })
         .map_err(unavailable)?;
-        self.clients
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(kind);
-        self.materializers
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(kind);
+        for kind in &kinds {
+            self.clients
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(kind);
+            self.materializers
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(kind);
+        }
         Ok(())
     }
 

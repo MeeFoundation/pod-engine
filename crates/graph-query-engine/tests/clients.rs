@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use common::*;
-use graph_query_engine::materialize::Report;
+use graph_query_engine::materialize::{Report, ToolOntology};
 use graph_query_engine::{Client, Event, Find, Graph, GraphError, Materializer, Materializing};
 
 const RECORDS: &str = "records-changed";
@@ -235,4 +235,103 @@ fn a_clients_handle_is_held_to_its_grant_when_each_query_runs() {
         narrowed.count(&Find::default()).err(),
         Some(not_granted(GINGER))
     );
+}
+
+/// Answers `Pending` once, so that another delivery can be polled meanwhile.
+struct Yield(bool);
+
+impl Future for Yield {
+    type Output = ();
+
+    fn poll(mut self: std::pin::Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        if std::mem::replace(&mut self.0, true) {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+/// A materialization that records how many of its runs were going at once.
+#[derive(Default)]
+struct Slow {
+    running: Mutex<(usize, usize)>,
+}
+
+impl Materializer for Slow {
+    fn materialize<'a>(&'a self, _: &'a Client, _: &'a str, _: &'a [Event]) -> Materializing<'a> {
+        Box::pin(async move {
+            {
+                let mut running = self.running.lock().expect("the count");
+                running.0 += 1;
+                running.1 = running.1.max(running.0);
+            }
+            Yield(false).await;
+            self.running.lock().expect("the count").0 -= 1;
+            Ok(Report::default())
+        })
+    }
+}
+
+/// Two deliveries for one client and partition at once run its materialization one after the
+/// other; two partitions run side by side.
+#[test]
+fn one_clients_materializations_of_one_partition_run_one_at_a_time() {
+    let device = opened();
+    let graph = &device.graph;
+    graph.grant(CHAT, [GINGER, TRAVEL]);
+    for (second, at_once) in [(GINGER, 1), (TRAVEL, 2)] {
+        let slow = Arc::new(Slow::default());
+        graph
+            .register_materializer(CHAT, &[RECORDS], slow.clone())
+            .expect("the call succeeds");
+        let (first, second) = ([event(RECORDS, GINGER)], [event(RECORDS, second)]);
+        let mut runs = [
+            Some(Box::pin(graph.deliver(&first))),
+            Some(Box::pin(graph.deliver(&second))),
+        ];
+        let mut context = Context::from_waker(Waker::noop());
+        while runs.iter().any(Option::is_some) {
+            for run in &mut runs {
+                if run
+                    .as_mut()
+                    .is_some_and(|r| r.as_mut().poll(&mut context).is_ready())
+                {
+                    *run = None;
+                }
+            }
+        }
+        assert_eq!(slow.running.lock().expect("the count").1, at_once);
+    }
+}
+
+/// Clearing a client takes out the kinds registered under it too, their data and registrations,
+/// and leaves a kind that only starts with its name.
+#[test]
+fn clearing_a_client_takes_out_the_kinds_under_it() {
+    let device = opened();
+    let graph = &device.graph;
+    let under = format!("{NOTES}:drafts");
+    let beside = format!("{NOTES}book");
+    for kind in [&under, &beside] {
+        graph
+            .register(ToolOntology {
+                kind: kind.clone(),
+                ..ontology(NOTES)
+            })
+            .expect("the kind registers");
+    }
+    for kind in [NOTES, &under, &beside] {
+        graph
+            .write(kind, note(GINGER, "n1", "alice", 1, "vet"))
+            .expect("the call succeeds");
+    }
+    graph
+        .clear_and_unregister(NOTES)
+        .expect("the call succeeds");
+    let held: Vec<String> = graph.ontologies().into_iter().map(|o| o.kind).collect();
+    assert!(!held.iter().any(|k| k == NOTES || *k == under), "{held:?}");
+    assert_eq!(graph.keys(NOTES, GINGER).expect("the keys").len(), 0);
+    assert_eq!(graph.keys(&under, GINGER).expect("the keys").len(), 0);
+    assert_eq!(graph.keys(&beside, GINGER).expect("the keys").len(), 1);
 }

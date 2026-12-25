@@ -5,7 +5,7 @@ mod common;
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
-use common::{PodRecords, TwoMembers};
+use common::{Interrupted, PodRecords, TwoMembers};
 use graph_query_engine::{Event, Graph, Ontology};
 use pod_tools::chat::{
     self, encode_header, encode_message, Chat, ChatError, Header, MessageId, Posted,
@@ -280,5 +280,34 @@ async fn a_message_over_the_bound_is_not_sent() -> Result<()> {
         Err(ChatError::TooLarge(_))
     ));
     assert_eq!(records.list().await?, []);
+    Ok(())
+}
+
+/// A message sent while a catch-up is reading the records stays in the window.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_sent_during_a_catch_up_stays_in_the_window() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    device.chat(&records)?.send("m1", None, 1_000).await?;
+
+    let (graph, sending) = (Arc::clone(&device.graph), pod.records(pod.owner));
+    let interrupted = Interrupted::new(
+        pod.records(pod.owner),
+        Box::pin(async move {
+            let client = graph.client(chat::KIND);
+            let chat = Chat::new(&sending, client, sending.pod.to_string()).expect("chat opens");
+            chat.send("m2", None, 2_000).await.expect("m2 is sent");
+        }),
+    );
+    let catching_up = Chat::new(
+        &interrupted,
+        device.graph.client(chat::KIND),
+        pod.pod.to_string(),
+    )?;
+    let report = catching_up.catch_up().await?;
+    ensure!(interrupted.happened(), "nothing was sent during the read");
+    assert_eq!(report.removed, 0);
+    assert_eq!(texts(&catching_up.window(10, 0)?), ["m1", "m2"]);
     Ok(())
 }

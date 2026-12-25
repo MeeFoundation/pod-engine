@@ -279,7 +279,7 @@ impl<'a, R: Records> Notes<'a, R> {
     }
 
     /// Brings notes' zone of the pod's partition in line with every note the pod holds: a note
-    /// whose operations grew is folded and written again. Also how a member's notes are caught up
+    /// whose operations changed is folded and written again. Also how a member's notes are caught up
     /// with no event.
     ///
     /// # Errors
@@ -427,8 +427,19 @@ impl<'a, R: Records> Notes<'a, R> {
     }
 }
 
-/// What a note's key stands on: how many batches and malformed operations it holds, which only
-/// grow.
+/// What a note's key stands on: a digest of everything read of it, so that one operation read in
+/// place of another changes it.
 fn revision(note: &Note) -> String {
-    format!("{}+{}", note.batches.len(), note.malformed)
+    let mut digest = blake3::Hasher::new();
+    let header = Header {
+        title: note.title.clone(),
+        at: note.created_at,
+    };
+    let parts =
+        std::iter::once(encode_header(&header)).chain(note.batches.iter().map(encode_batch));
+    for part in parts.flatten() {
+        digest.update(&part.len().to_be_bytes());
+        digest.update(&part);
+    }
+    format!("{}+{}", digest.finalize().to_hex(), note.malformed)
 }

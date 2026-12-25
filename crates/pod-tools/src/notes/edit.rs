@@ -150,7 +150,7 @@ impl Typing {
                     typed.push_str(text);
                 }
                 _ => {
-                    self.clock += 1;
+                    self.clock = self.clock.saturating_add(1);
                     batch.steps.push(Step::Insert {
                         lamport: self.clock,
                         parent,
@@ -186,7 +186,7 @@ impl Typing {
                 if ids.is_empty() {
                     continue;
                 }
-                self.clock += 1;
+                self.clock = self.clock.saturating_add(1);
                 batch.steps.push(Step::Restyle {
                     lamport: self.clock,
                     attribute,

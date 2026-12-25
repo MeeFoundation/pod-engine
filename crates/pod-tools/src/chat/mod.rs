@@ -224,13 +224,14 @@ impl<'a, R: Records> Chat<'a, R> {
 
     /// [`Chat::catch_up`], and the count of operations a newer version wrote.
     async fn materialize(&self) -> Result<(Report, usize), ChatError> {
-        let (held_documents, newer) = self.documents().await?;
+        // Keys before records: a message sent in between is then in neither, and is kept.
         let held: HashMap<String, Option<String>> = self
             .client
             .keys(KIND, &self.partition)?
             .into_iter()
             .map(|k| (k.key, k.revision))
             .collect();
+        let (held_documents, newer) = self.documents().await?;
         let standing = Self::messages_of(&held_documents);
         let mut removed = 0;
         for key in held.keys().filter(|k| !standing.contains_key(*k)) {

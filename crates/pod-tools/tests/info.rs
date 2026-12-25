@@ -5,7 +5,8 @@ mod common;
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
-use common::{PodRecords, TwoMembers};
+use common::{Interrupted, PodRecords, TwoMembers};
+use graph_query_engine::materialize::KeyWrite;
 use graph_query_engine::{EntityQuery, Graph, Ontology};
 use pod_tools::info::{
     self, ClaimRecord, Form, Info, InfoError, Input, NewClaim, SubjectRecord, Types, FORMAT,
@@ -269,5 +270,127 @@ async fn a_claim_over_the_bound_is_left_out_of_the_graph() -> Result<()> {
     assert_eq!(report.left_out.len(), 1, "{report:?}");
     assert_eq!(alice.find(None, None)?.len(), 1);
     assert!(alice.get("big")?.is_none());
+    Ok(())
+}
+
+/// A claim made while a catch-up is reading the records stays in the graph, with its subject.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_made_during_a_catch_up_stays_in_the_graph() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.info(&records)?;
+    let ginger = alice.subject_for("Ginger", None)?;
+    alice.make(claim(ginger, "Clavamox", 1)).await?;
+
+    let (graph, types) = (Arc::clone(&device.graph), device.types.clone());
+    let making = pod.records(pod.owner);
+    let interrupted = Interrupted::new(
+        pod.records(pod.owner),
+        Box::pin(async move {
+            let client = graph.client(info::KIND);
+            let info =
+                Info::new(&making, client, making.pod.to_string(), &types).expect("info opens");
+            let pepper = info.subject_for("Pepper", None).expect("a subject");
+            info.make(claim(pepper, "Amoxil", 2))
+                .await
+                .expect("the claim is made");
+        }),
+    );
+    let catching_up = Info::new(
+        &interrupted,
+        device.graph.client(info::KIND),
+        pod.pod.to_string(),
+        &device.types,
+    )?;
+    catching_up.catch_up().await?;
+    ensure!(interrupted.happened(), "no claim was made during the read");
+    assert_eq!(catching_up.find(None, None)?.len(), 2);
+    assert_eq!(catching_up.subjects()?.len(), 2);
+    Ok(())
+}
+
+/// A claim whose subject names a type that is no subject type gets a subject of the default
+/// subject type.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subject_of_no_subject_type_takes_the_default() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let stored = ClaimRecord {
+        format: FORMAT.to_owned(),
+        claim_id: "c1".to_owned(),
+        subject: SubjectRecord {
+            subject_id: "ginger".to_owned(),
+            display_name: "Ginger".to_owned(),
+            type_id: MEDICATION.to_owned(),
+        },
+        type_id: MEDICATION.to_owned(),
+        value: medication("Clavamox"),
+        at: 1,
+        device: None,
+    };
+    records.place(RecordKind::Claim, &stored.encode()?).await?;
+    let alice = device.info(&records)?;
+    alice.catch_up().await?;
+    let found = alice.get("c1")?.expect("the claim is held");
+    assert_eq!(found.subject.type_id, SUBJECT);
+    Ok(())
+}
+
+/// Keys of a claim and of a subject no record stands for are taken out by a catch-up, and the
+/// pod's claim and subject stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn keys_no_claim_record_stands_for_are_taken_out() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.info(&records)?;
+    let ginger = alice.subject_for("Ginger", None)?;
+    alice.make(claim(ginger, "Clavamox", 1)).await?;
+    let subjects = format!("{}:subjects", info::KIND);
+    for zone in [info::KIND, subjects.as_str()] {
+        device.graph.write(
+            zone,
+            KeyWrite::new(records.pod.to_string(), "gone").revision("1"),
+        )?;
+    }
+    alice.catch_up().await?;
+    let client = device.graph.client(info::KIND);
+    for zone in [info::KIND, subjects.as_str()] {
+        let held = client.keys(zone, &records.pod.to_string())?;
+        assert_eq!(held.len(), 1, "{zone}");
+        assert!(held.iter().all(|k| k.key != "gone"), "{zone}");
+    }
+    Ok(())
+}
+
+/// Of two records under one claim id, the one with the later time stands, whichever was placed
+/// first.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_later_record_of_one_claim_id_stands() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    for (brand, at) in [("Amoxil", 2), ("Clavamox", 1)] {
+        let stored = ClaimRecord {
+            format: FORMAT.to_owned(),
+            claim_id: "c1".to_owned(),
+            subject: SubjectRecord {
+                subject_id: "ginger".to_owned(),
+                display_name: "Ginger".to_owned(),
+                type_id: SUBJECT.to_owned(),
+            },
+            type_id: MEDICATION.to_owned(),
+            value: medication(brand),
+            at,
+            device: None,
+        };
+        records.place(RecordKind::Claim, &stored.encode()?).await?;
+    }
+    let alice = device.info(&records)?;
+    alice.catch_up().await?;
+    let found = alice.get("c1")?.expect("the claim is held");
+    assert_eq!(found.value, medication("Amoxil"));
     Ok(())
 }

@@ -287,6 +287,9 @@ impl<'a, R: Records> Info<'a, R> {
 
     /// [`Info::catch_up`], and the count of claims a newer version wrote.
     async fn materialize(&self) -> Result<(Report, usize), InfoError> {
+        // Keys before records: a claim made in between is then in neither, and is kept.
+        let held_claims = self.held(KIND)?;
+        let held_subjects = self.held(SUBJECTS_KIND)?;
         let mut newer_claims = 0;
         let mut oversized = Vec::new();
         let mut standing: BTreeMap<String, (RecordRef, ClaimRecord)> = BTreeMap::new();
@@ -320,8 +323,8 @@ impl<'a, R: Records> Info<'a, R> {
                 standing.insert(claim.claim_id.clone(), (record, claim));
             }
         }
-        let mut report = self.write_claims(&standing)?;
-        let subjects = self.write_subjects(&standing)?;
+        let mut report = self.write_claims(&standing, &held_claims)?;
+        let subjects = self.write_subjects(&standing, &held_subjects)?;
         report.left_out.extend(subjects.left_out);
         report.left_out.extend(oversized);
         Ok((report, newer_claims))
@@ -330,8 +333,8 @@ impl<'a, R: Records> Info<'a, R> {
     fn write_claims(
         &self,
         standing: &BTreeMap<String, (RecordRef, ClaimRecord)>,
+        held: &HashMap<String, Option<String>>,
     ) -> Result<Report, InfoError> {
-        let held = self.held(KIND)?;
         let mut report = Report::default();
         for key in held.keys().filter(|k| !standing.contains_key(*k)) {
             report.removed += self.client.remove(KIND, &self.partition, key)?.removed;
@@ -354,6 +357,7 @@ impl<'a, R: Records> Info<'a, R> {
     fn write_subjects(
         &self,
         standing: &BTreeMap<String, (RecordRef, ClaimRecord)>,
+        held: &HashMap<String, Option<String>>,
     ) -> Result<Report, InfoError> {
         let mut named: BTreeMap<&str, (&RecordRef, &ClaimRecord)> = BTreeMap::new();
         for (record, claim) in standing.values() {
@@ -370,7 +374,6 @@ impl<'a, R: Records> Info<'a, R> {
             .into_iter()
             .map(|t| t.type_id.0)
             .collect();
-        let held = self.held(SUBJECTS_KIND)?;
         for key in held.keys().filter(|k| !named.contains_key(k.as_str())) {
             self.client.remove(SUBJECTS_KIND, &self.partition, key)?;
         }
@@ -650,8 +653,9 @@ fn revision(record: &RecordRef) -> String {
     key_of(record)
 }
 
+/// 64 random bits: two claims of a pod do not meet by chance.
 fn short_id() -> String {
-    format!("{:08x}", rand::random::<u32>())
+    format!("{:016x}", rand::random::<u64>())
 }
 
 fn normalized(s: &str) -> String {

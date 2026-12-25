@@ -2,13 +2,15 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
 use common::{PodRecords, TwoMembers};
+use graph_query_engine::materialize::KeyWrite;
 use graph_query_engine::{Graph, Ontology};
-use pod_tools::notes::{self, Notes, NotesError};
-use pod_tools::PdnId;
+use pod_tools::notes::{self, encode_batch, BatchId, Change, Notes, NotesError, Text, Typing};
+use pod_tools::{Operation, PdnId, RecordKind, RecordRef, Records, RecordsError};
 
 const REGISTRY: &str = include_str!("../../graph-query-engine/tests/fixtures/mee-registry.json");
 const HOST_TYPES: &str = include_str!("fixtures/host-types.json");
@@ -87,4 +89,97 @@ async fn eventually(notes: &Notes<'_, PodRecords>, text: &str) -> Result<bool> {
         Ok(notes.list()?.first().map(|n| n.text.as_str()) == Some(text))
     })
     .await
+}
+
+/// One pod's records, with the last operation of a note read as another once `swapped` is set.
+struct Swapping {
+    records: PodRecords,
+    swapped: AtomicBool,
+    instead: Vec<u8>,
+}
+
+impl Records for Swapping {
+    async fn place(&self, kind: RecordKind, payload: &[u8]) -> Result<RecordRef, RecordsError> {
+        self.records.place(kind, payload).await
+    }
+
+    async fn append(&self, record: &RecordRef, operation: &[u8]) -> Result<(), RecordsError> {
+        self.records.append(record, operation).await
+    }
+
+    async fn read(&self, record: &RecordRef) -> Result<Option<Vec<u8>>, RecordsError> {
+        self.records.read(record).await
+    }
+
+    async fn operations(&self, record: &RecordRef) -> Result<Vec<Operation>, RecordsError> {
+        let mut operations = self.records.operations(record).await?;
+        if self.swapped.load(Ordering::SeqCst) {
+            if let Some(last) = operations.last_mut() {
+                last.payload.clone_from(&self.instead);
+            }
+        }
+        Ok(operations)
+    }
+
+    async fn list(&self) -> Result<Vec<RecordRef>, RecordsError> {
+        self.records.list().await
+    }
+}
+
+/// A note one of whose operations is read in place of another, their number unchanged, is
+/// written again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_with_another_operation_of_the_same_number_is_written_again() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.notes(&records)?;
+    let trip = alice.create("Trip", 1_000).await?;
+    alice.set_text(&trip.key, "Monday", 2_000).await?;
+
+    let mut typing = Typing::default();
+    let change = Change::between(&Text::default(), "Friday").expect("a change");
+    typing.change(&Text::default(), &change, BatchId::random);
+    let instead = encode_batch(&typing.take(3_000).expect("a batch")).expect("it encodes");
+    let swapping = Swapping {
+        records: pod.records(pod.owner),
+        swapped: AtomicBool::new(false),
+        instead,
+    };
+    let reading = Notes::new(
+        &swapping,
+        device.graph.client(notes::KIND),
+        pod.pod.to_string(),
+    )?;
+    reading.catch_up().await?;
+    assert_eq!(
+        reading.list()?.first().map(|n| n.text.clone()),
+        Some("Monday".into())
+    );
+    swapping.swapped.store(true, Ordering::SeqCst);
+    reading.catch_up().await?;
+    assert_eq!(
+        reading.list()?.first().map(|n| n.text.clone()),
+        Some("Friday".into())
+    );
+    Ok(())
+}
+
+/// A key of a note the pod does not hold is taken out by a catch-up, and the pod's note stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_no_note_stands_for_is_taken_out() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.notes(&records)?;
+    let trip = alice.create("Trip", 1_000).await?;
+    device.graph.write(
+        notes::KIND,
+        KeyWrite::new(records.pod.to_string(), "gone").revision("1"),
+    )?;
+    let report = alice.catch_up().await?;
+    assert_eq!(report.removed, 1, "{report:?}");
+    let held: Vec<String> = alice.list()?.into_iter().map(|n| n.key).collect();
+    assert_eq!(held, [trip.key]);
+    Ok(())
 }

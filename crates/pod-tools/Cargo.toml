@@ -7,6 +7,8 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+# A note's revision: a digest of what was read of it.
+blake3 = "1.8"
 graph-query-engine = { path = "../graph-query-engine" }
 pdn-types = { path = "../pdn-types" }
 # Batch ids: 16 random bytes each.
