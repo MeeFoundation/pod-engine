@@ -4,6 +4,7 @@
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -313,11 +314,7 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
         })?;
     let (key_threshold, next_threshold) = keys_and_next(event)?;
     let witnesses = event.witnesses().to_vec();
-    if witnesses
-        .iter()
-        .enumerate()
-        .any(|(i, w)| witnesses.iter().skip(i + 1).any(|v| v == w))
-    {
+    if texts(&witnesses).len() != witnesses.len() {
         return Err(refused("a witness listed twice"));
     }
     let witness_threshold = event.witness_threshold().unwrap_or(0);
@@ -410,26 +407,27 @@ fn rotated(
     cuts: &[Primitive],
     adds: &[Primitive],
 ) -> Result<Vec<Primitive>, Verdict> {
-    let distinct = |list: &[Primitive]| {
-        list.iter()
-            .enumerate()
-            .all(|(i, w)| !list.iter().skip(i + 1).any(|v| v == w))
-    };
-    if !distinct(cuts) || !distinct(adds) {
+    let (listed, cut, added) = (texts(prior), texts(cuts), texts(adds));
+    if cut.len() != cuts.len() || added.len() != adds.len() {
         return Err(refused("a witness cut or added twice"));
     }
-    if !cuts.iter().all(|c| prior.contains(c)) {
+    if !cut.is_subset(&listed) {
         return Err(refused("a cut of a witness not listed"));
     }
-    if adds.iter().any(|a| cuts.contains(a) || prior.contains(a)) {
+    if !added.is_disjoint(&cut) || !added.is_disjoint(&listed) {
         return Err(refused("an add of a witness listed or cut"));
     }
     Ok(prior
         .iter()
-        .filter(|w| !cuts.contains(w))
+        .filter(|w| !cut.contains(w.to_text()))
         .chain(adds)
         .cloned()
         .collect())
+}
+
+/// The texts of `items`: a KEL's sender sets how many it lists, so they are searched as a set.
+fn texts(items: &[Primitive]) -> BTreeSet<&str> {
+    items.iter().map(Primitive::to_text).collect()
 }
 
 /// A controller's signature that verifies under the key at its index, with the prior next-key
@@ -476,8 +474,10 @@ fn signed(
 /// One slot per signing index, in the order the signatures came: a copy of a signature, or the
 /// same signature under another code, adds no slot.
 fn slots(verified: &[Verified], exposed: impl Fn(&Verified) -> Option<u32>) -> Vec<Slot> {
+    let mut places = BTreeMap::new();
     verified.iter().fold(Vec::new(), |mut slots: Vec<Slot>, v| {
-        match slots.iter_mut().find(|s| s.index == v.index) {
+        let place = *places.entry(v.index).or_insert(slots.len());
+        match slots.get_mut(place) {
             Some(slot) => slot.exposed = slot.exposed.or_else(|| exposed(v)),
             None => slots.push(Slot {
                 index: v.index,
@@ -496,6 +496,7 @@ fn key_at<'k>(keys: &'k [Primitive], signature: &IndexedSignature) -> Option<&'k
 /// by a receipt couple naming one of them.
 fn receipted(message: &Message, witnesses: &[Primitive], threshold: u128) -> Result<(), Verdict> {
     let text = message.event().text().as_bytes();
+    let listed = texts(witnesses);
     let mut receiptors: Vec<&Primitive> = message
         .witness_signatures()
         .iter()
@@ -504,7 +505,9 @@ fn receipted(message: &Message, witnesses: &[Primitive], threshold: u128) -> Res
             message
                 .receipts()
                 .iter()
-                .filter(|(w, s)| witnesses.contains(w) && signature::plain_verifies(w, text, s))
+                .filter(|(w, s)| {
+                    listed.contains(w.to_text()) && signature::plain_verifies(w, text, s)
+                })
                 .map(|(w, _)| w),
         )
         .collect();

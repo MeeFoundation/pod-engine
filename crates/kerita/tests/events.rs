@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 /// 32 P-256 keys of 12 quadlets each, as the encoding spec's example limits a list.
 const LIMITS: Limits = Limits {
     body: 16_384,
-    list: 384,
+    list: 2_048,
     attachments: 4_096,
 };
 

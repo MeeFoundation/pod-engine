@@ -156,9 +156,7 @@ impl Message {
         while !content.is_empty() {
             match code {
                 "-K" | "-L" => {
-                    let length = indexed_length(content)?;
-                    let signature =
-                        IndexedSignature::read(content.get(..length).unwrap_or_default())?;
+                    let (signature, length) = IndexedSignature::read_prefix(content)?;
                     content = content.get(length..).unwrap_or_default();
                     if code == "-K" {
                         self.signatures.push(signature);
@@ -241,14 +239,4 @@ impl Message {
         };
         Ok(alloc::format!("{}{attachments}", self.event.text()))
     }
-}
-
-/// How many characters the indexed signature at the start of `text` takes.
-fn indexed_length(text: &str) -> Result<usize, Refusal> {
-    // An indexed Ed25519 or P-256 signature: 88 characters small, 92 big.
-    let length = if text.starts_with('2') { 92 } else { 88 };
-    if text.len() < length {
-        return Err(Refusal::Malformed("a signature cut short".to_owned()));
-    }
-    Ok(length)
 }

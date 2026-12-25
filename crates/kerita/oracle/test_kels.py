@@ -3,9 +3,10 @@ rotation 1 commits to other weights than its current keys carry, whose rotation 
 rotation signed under two different indices, whose every establishment event anchors a digest
 seal, and whose rotation 3 changes its witnesses with the cut witness's receipt as a couple;
 beside it, a delegation that an establishment-only delegator approves with rotations, and a
-digest seal that approves nothing. Each test is one validator's view; the harvest records every
-event the validator is given and what keripy answers. Seeds are fixed and ECDSA signing is
-deterministic (determinism.py), so a regeneration writes the same bytes.
+digest seal that approves nothing; then an identity that moves from P-256 to ML-DSA-65 keys.
+Each test is one validator's view; the harvest records every event the validator is given and
+what keripy answers. Seeds are fixed and signing is deterministic (determinism.py), so a
+regeneration writes the same bytes.
 """
 import contextlib
 import hashlib
@@ -24,6 +25,10 @@ def _seed(name):
 
 def p256(name):
     return signing.Signer(raw=_seed(name), code=MtrDex.ECDSA_256r1_Seed, transferable=True)
+
+
+def mldsa(name):
+    return signing.Signer(raw=_seed(name), code=MtrDex.MLDSA_65_Seed, transferable=True)
 
 
 def witness(name):
@@ -320,3 +325,70 @@ def test_high_s_signature():
                   verfer=low.verfer)
     with validator("heidi") as kevery:
         give(kevery, Event(icp, [siger]))
+
+
+def _post_quantum():
+    """An identity whose P-256 key hands over to ML-DSA-65 keys, witnessed by one Ed25519 witness:
+    rotation 1 seats the first of them, rotation 2 two more, each signature under two different
+    indices, and rotation 3 one committed key beside a key never committed."""
+    old = p256("post-quantum")
+    keys = [mldsa(f"post-quantum-{n}") for n in range(5)]
+    new, thief = mldsa("post-quantum-new"), mldsa("post-quantum-thief")
+    wit = WITNESSES[0]
+    icp = eventing.incept(keys=[key(old)], ndigs=[dig(keys[0])], wits=[key(wit)], toad=1,
+                          cnfg=[TraitDex.EstOnly], code=MtrDex.Blake3_256, **V2)
+
+    def rotation(sn, prior, signers, following):
+        return eventing.rotate(pre=icp.pre, keys=[key(s) for s in signers], dig=prior.said, sn=sn,
+                               isith=str(len(signers)), ndigs=[dig(s) for s in following],
+                               nsith="1" if sn == 2 else str(len(following)),
+                               wits=[key(wit)], toad=1, **V2)
+
+    rot1 = rotation(1, icp, keys[:1], keys[1:3])
+    rot2 = rotation(2, rot1, [keys[2], keys[1]], keys[3:])
+    rot3 = rotation(3, rot2, [new, keys[3]], keys[4:])
+
+    def event(serder, *sigers):
+        return Event(serder, sigers, [wit.sign(serder.raw, index=0)])
+
+    def crossed(first, second):
+        return event(rot2, first.sign(rot2.raw, index=0, ondex=1),
+                     second.sign(rot2.raw, index=1, ondex=0))
+
+    return {
+        "icp": event(icp, old.sign(icp.raw, index=0)),
+        "rot1-forged": event(rot1, thief.sign(rot1.raw, index=0, ondex=0)),
+        "rot1": event(rot1, keys[0].sign(rot1.raw, index=0, ondex=0)),
+        "rot2-forged": crossed(keys[2], thief),
+        "rot2": crossed(keys[2], keys[1]),
+        "rot3-short": event(rot3, new.sign(rot3.raw, index=0, only=True)),
+        "rot3": event(rot3, new.sign(rot3.raw, index=0, only=True),
+                      keys[3].sign(rot3.raw, index=1, ondex=0)),
+    }
+
+
+def test_post_quantum_identity():
+    """Nina's validator: an identity's ML-DSA-65 keys rotate it; a rotation carrying the
+    signature of a key it does not list waits, and so does one no committed key signed."""
+    events = _post_quantum()
+    with validator("nina") as kevery:
+        for event in events.values():
+            give(kevery, event)
+
+
+def test_mldsa_signatures_past_the_small_index():
+    """ML-DSA-65 signatures of the lists' 65th key, in both lists and in the current one alone:
+    the big codes keripy writes past index 63."""
+    signer = mldsa("post-quantum-0")
+    for only, code in ((False, "3G"), (True, "3H")):
+        siger = signer.sign(b"a message", index=64, only=only)
+        assert siger.code == code
+        assert signer.verfer.verify(siger.raw, b"a message")
+    assert signer.verfer.verify(signer.sign(b"a message").raw, b"a message")
+
+
+def test_non_transferable_mldsa_key():
+    """A non-transferable ML-DSA-65 key, outside the subset."""
+    signer = signing.Signer(raw=_seed("post-quantum-0"), code=MtrDex.MLDSA_65_Seed,
+                            transferable=False)
+    assert signer.verfer.code == MtrDex.MLDSA_65N

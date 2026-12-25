@@ -24,3 +24,9 @@ Every change to the fork after it was taken, so that a later look at upstream ca
 - The fork is a private module; the crate reads primitives through `src/primitive.rs`, which answers a code outside `src/subset.rs` as unsupported. The code tables keep every upstream code, so the fork stays close to upstream; nothing outside the subset is read, and no public item holds a seed.
 - `core/indexer/builder.rs` refuses an indexed signature whose pad bits are not zero (`IndexerParseError::NonZeroPadBits`), as keripy does: upstream read `AA_Z0jw…` and `AACZ0jw…` as one signature.
 - `core/matter/builder.rs` decodes a primitive's payload without Base64 padding: upstream's padded engine read `MAA=AA` as a short number of the wrong length, which writing back turned into a panic (found by kerita's fuzz targets, `crates/kerita/fuzz/`, and kept as `crates/kerita/tests/corpus/fuzz/primitive/crash-*`).
+
+### ML-DSA-65
+
+- The code tables gain keripy's codes that upstream lacks: the transferable key `2AAE`, the plain signature `1AAV` and the indexed signatures `0G`, `0H`, `3G` and `3H` (`core/matter/code/`, `core/indexer/code.rs`). `2AAD`, the non-transferable key, stays out, so no witness has such a key.
+- `core/matter/sizage.rs` counts a fixed code's characters in a `u16`: a key takes 2,608 and a signature 4,416.
+- `crypto/verify.rs` verifies ML-DSA-65 with `ml-dsa` 0.1 through a function of its own, `verify_mldsa65`; upstream's `Algorithm` trait and its generic `verify` do not take it.

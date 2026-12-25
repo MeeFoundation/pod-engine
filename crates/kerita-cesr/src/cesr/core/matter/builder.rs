@@ -479,7 +479,7 @@ impl<'a, C: CesrCode> MatterBuilder<WithSoft<'a, C>> {
             ..
         } = mc.get_sizage();
         match size_type {
-            SizeType::Fixed(fixed_size) if ss > 0 && fixed_size == (hs + ss) => {
+            SizeType::Fixed(fixed_size) if ss > 0 && fixed_size == u16::from(hs + ss) => {
                 let final_soft = extract_soft(mc, ss, xs, soft)?;
                 Ok(Matter::new(
                     code,

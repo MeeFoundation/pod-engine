@@ -624,10 +624,10 @@ impl<'a> Cursor<'a> {
 }
 
 /// The prefix codes of the subset, keripy's `PreDex`: basic, then self-addressing.
-pub(crate) const PREFIXES: [&str; 5] = ["D", "B", "1AAJ", "1AAI", "E"];
+pub(crate) const PREFIXES: [&str; 6] = ["D", "B", "1AAJ", "1AAI", "2AAE", "E"];
 
 /// The key codes of the subset, keripy's `Verfer`'s.
-pub(crate) const KEYS: [&str; 4] = ["D", "B", "1AAJ", "1AAI"];
+pub(crate) const KEYS: [&str; 5] = ["D", "B", "1AAJ", "1AAI", "2AAE"];
 
 /// The digest codes of the subset, keripy's `Diger`'s.
 pub(crate) const DIGESTS: [&str; 1] = ["E"];

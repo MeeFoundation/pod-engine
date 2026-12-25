@@ -7,15 +7,18 @@
 mod support;
 
 use kerita::count;
-use kerita::event::Limits;
 use kerita::primitive::{Primitive, Refusal};
 use pdn_keri::draft::{self, Act};
 use pdn_keri::establishment::Establishment;
 use pdn_keri::roles::{DeviceId, RecordKey, Recovery, Role, RoleStatement};
 use proptest::prelude::*;
-use support::{Alice, EdKey, LIMITS, Signs, key, receipted, record, signed, signer};
+use support::{Alice, LIMITS, P256Key, Signs, key, receipted, record, signed, signer};
 
-const LIMIT: usize = 1_024;
+const LIMIT: usize = 4_096;
+/// The characters before the first entry: the count code, the domain tag and the SAID.
+const FRAME: usize = 60;
+/// The characters of a device's entry: its tag and an ML-DSA-65 key.
+const DEVICE: usize = 4 + 2_608;
 const DUMMY: &str = "############################################";
 
 /// The roles of Alice's rotation 1: her phone, the paper and her laptop.
@@ -40,25 +43,30 @@ fn resealed(statement: &str, at: usize, with: &str) -> String {
     format!("{}{}{}", &changed[..16], said.to_text(), &changed[60..])
 }
 
-/// The statement of 2 devices and a paper is 168 bytes under the generic list code, the domain
+/// The statement of 2 devices and a paper is 5,288 bytes under the generic list code, the domain
 /// tag and its own SAID.
 #[test]
-fn a_statement_of_two_devices_and_a_paper_is_168_bytes() {
+fn a_statement_of_two_devices_and_a_paper_is_5288_bytes() {
     let statement = RoleStatement::new(roles()).unwrap();
     let text = statement.text();
-    assert_eq!(text.len(), 168);
-    assert!(text.starts_with("-JApZpdn_role_v1E"), "{text}");
+    assert_eq!(text.len(), FRAME + 2 * DEVICE + 4);
+    assert_eq!(text.len(), 5_288);
+    assert!(text.starts_with("-JUpZpdn_role_v1E"), "{text}");
     let dummied = format!("{}{DUMMY}{}", &text[..16], &text[60..]);
     let said = Primitive::new("E", blake3::hash(dummied.as_bytes()).as_bytes()).unwrap();
     assert_eq!(statement.said(), &said);
     assert_eq!(&text[16..60], said.to_text());
-    // The bytes the role-statement spec's example gives: a form fixed for good.
+    // The SAID the role-statement spec's example gives, which covers every byte: a form fixed for
+    // good.
     assert_eq!(
-        text,
-        "-JApZpdn_role_v1ENnZKmq5MItG6GAUPIuwS3FW6N_Ac2IsA9tv9drTtHHf\
-         Xdev1AAJA9UKyCtNNVVySNlQ0ngkOn1tn89MeiLaAGxBP2K241eZ\
-         Xpap\
-         Xdev1AAJA-pPXwgueGo_sK6wa6NvBabIWRcXaw_Exki73dZladzv"
+        said.to_text(),
+        "EKUqOzCUWkBbzBzcfzRqa-EwDaF27FFZBiExe6DHda4F"
+    );
+    let phone = record("phone");
+    let laptop = record("laptop");
+    assert_eq!(
+        &text[FRAME..],
+        format!("Xdev{}XpapXdev{}", phone.to_text(), laptop.to_text())
     );
 }
 
@@ -103,15 +111,15 @@ fn a_changed_record_key_is_refused_by_the_said() {
 #[test]
 fn a_statement_that_is_not_canonical_is_refused() {
     let text = RoleStatement::new(roles()).unwrap().text().to_owned();
-    let ed25519 = EdKey::new("phone-record").public();
-    // A device's entry is 4 characters of tag and 48 of key; an Ed25519 key takes 44.
-    let ed25519_entry = format!("Xdev{}", ed25519.to_text());
+    let p256 = P256Key::new("phone-record").public();
+    let p256_entry = format!("Xdev{}", p256.to_text());
+    let paper = FRAME + DEVICE;
     let cases = [
         ("another domain tag", resealed(&text, 4, "Zpdn_role_v2")),
-        ("a role outside the 4", resealed(&text, 112, "Xfoo")),
+        ("a role outside the 4", resealed(&text, paper, "Xfoo")),
         (
             "a tag of another length for a role",
-            resealed(&text, 112, "0Kpa"),
+            resealed(&text, paper, "0Kpa"),
         ),
     ];
     for (what, statement) in cases {
@@ -120,23 +128,23 @@ fn a_statement_that_is_not_canonical_is_refused() {
             "{what}: {statement}"
         );
     }
-    // The phone's entry with an Ed25519 record key, in a group 1 quadlet shorter.
+    // The phone's entry with a P-256 record key, 13 quadlets where an ML-DSA-65 one takes 653.
     let shorter = format!(
-        "{}{}{ed25519_entry}{}",
-        count::write("-J", 40),
-        &text[4..60],
-        &text[112..]
+        "{}{}{p256_entry}{}",
+        count::write("-J", 681),
+        &text[4..FRAME],
+        &text[paper..]
     );
     let shorter = resealed(&shorter, 0, "");
     assert!(matches!(
         RoleStatement::read(shorter.as_bytes(), LIMIT),
         Err(Refusal::Invalid(_))
     ));
-    assert!(RecordKey::new(&ed25519).is_err());
-    // A key after another role's tag: the paper's entry followed by a P-256 key.
+    assert!(RecordKey::new(&p256).is_err());
+    // A key after another role's tag: the statement's last entry followed by a second key.
     let extra = format!(
         "{}{}{}",
-        count::write("-J", 53),
+        count::write("-J", 1_973),
         &text[4..],
         record("tablet").to_text()
     );
@@ -151,14 +159,14 @@ fn a_statement_that_is_not_canonical_is_refused() {
 #[test]
 fn a_group_over_the_callers_limit_is_refused_before_it_is_read() {
     let text = RoleStatement::new(roles()).unwrap().text().to_owned();
-    assert!(RoleStatement::read(text.as_bytes(), 41).is_ok());
+    assert!(RoleStatement::read(text.as_bytes(), 1_321).is_ok());
     assert!(matches!(
-        RoleStatement::read(text.as_bytes(), 40),
+        RoleStatement::read(text.as_bytes(), 1_320),
         Err(Refusal::OverLimit(_))
     ));
     // Only the header is given: the refusal comes from the count code alone.
     assert!(matches!(
-        RoleStatement::read(&text.as_bytes()[..4], 40),
+        RoleStatement::read(&text.as_bytes()[..4], 1_320),
         Err(Refusal::OverLimit(_))
     ));
 }
@@ -181,8 +189,8 @@ fn a_kel_with_its_role_statements_is_one_stream() {
 
 /// An establishment's role statement is read under the size its event's next keys allow, not
 /// under the caller's limit on a list: a rotation of 32 devices and a paper reads under a list
-/// limit of 384 quadlets, which its statement of 431 passes. Refused before it is read: an
-/// inception's message followed by a statement of 3 devices, past the 40 quadlets its 2 next
+/// limit of 4,096 quadlets, which its statement of 20,911 passes. Refused before it is read: an
+/// inception's message followed by a statement of 3 devices, past the 1,320 quadlets its 2 next
 /// keys allow.
 #[test]
 fn a_statement_is_read_under_the_limit_its_event_sets() {
@@ -200,17 +208,15 @@ fn a_statement_is_read_under_the_limit_its_event_sets() {
         &links,
     )
     .unwrap();
-    assert_eq!(full.roles.text().len(), 4 + 431 * 4);
+    // Past 4,095 quadlets the group stands under the big count code, 8 characters.
+    assert_eq!(full.roles.text().len(), 8 + 20_911 * 4);
     let (phone, laptop) = (key("phone", 2), key("laptop", 1));
     let pair: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&laptop, 1, Some(2))];
     let message = receipted(signed(&full.event, pair), &kel.witnesses(), &alice.two());
     let establishment = full.establishment(message);
     let text = establishment.to_text().unwrap();
-    let limits = Limits {
-        list: 384,
-        ..LIMITS
-    };
-    let (read, used) = Establishment::read(text.as_bytes(), &limits).unwrap();
+    assert_eq!(LIMITS.list, 4_096);
+    let (read, used) = Establishment::read(text.as_bytes(), &LIMITS).unwrap();
     assert_eq!((read, used), (establishment, text.len()));
 
     let inception = kel.establishments[0].message().to_text().unwrap();
@@ -227,23 +233,21 @@ fn a_statement_is_read_under_the_limit_its_event_sets() {
 /// values the role-statement spec's example gives.
 #[test]
 fn one_record_key_in_two_identities_gives_two_device_ids() {
-    let alice = Primitive::read("ECwnGzGtUqz4qJOr4BI88AyFksDnp504hZ_IcVNcpoP5").unwrap();
+    let alice = Primitive::read("EHuuIxS7ZG31H211XyHDJREVpMGFDNvEtV_p8TFAoQyp").unwrap();
     let mallory = Primitive::new("E", blake3::hash(b"mallory").as_bytes()).unwrap();
     assert_eq!(
         mallory.to_text(),
         "ELC0iFt9x953Wt9qSWmn_YnHPvVJtq7LV7olAjtIqm9e"
     );
     let key = record("phone");
-    assert_eq!(
-        key.to_text(),
-        "1AAJA9UKyCtNNVVySNlQ0ngkOn1tn89MeiLaAGxBP2K241eZ"
-    );
+    let text = key.to_text();
+    assert!(text.starts_with("2AAEAJecZjGqO8qS") && text.ends_with("CkMxSPBGOU"));
     let id = DeviceId::new(&alice, &key).unwrap();
-    assert_eq!(id.to_text(), "ENeot25mW2U71mAyEYOyw45Vb_-9ezJQA9pK6dCHxOcB");
+    assert_eq!(id.to_text(), "EB2LnmjbZIWuBaao8_6DTjw6mQJLwQOhxgaLlImUMsS-");
     assert_eq!(id, DeviceId::new(&alice, &key).unwrap());
     assert_eq!(
         DeviceId::new(&mallory, &key).unwrap().to_text(),
-        "EOcZipEFwrvAnjbZIa2rJYnKqaTedq5OPQO7r3q8N8lS"
+        "EIOd1qjk_pTuzpbroe9tb_Gw6TQ6DdNUOrNzbTlDNgbv"
     );
     assert_ne!(id, DeviceId::new(&alice, &record("laptop")).unwrap());
 }
@@ -263,7 +267,7 @@ proptest! {
     #[test]
     fn a_statement_with_one_character_changed_is_read_or_refused(
         devices in 0usize..6,
-        at in 0usize..400,
+        at in 0usize..16_384,
         with in proptest::char::range('-', 'z'),
     ) {
         let roles: Vec<Role> = (0..devices)

@@ -3,9 +3,10 @@
 //! rotation, a digest seal in every establishment event, a change of witnesses with the cut
 //! witness's receipt as a couple — with the steps keripy must hold back; a delegation an
 //! establishment-only delegator approves with rotations; then one KEL for each rule of the key
-//! state that refuses an event, the refused event beside one keripy accepts; and one KEL for each
-//! deviation from keripy the conformance spec lists, the deviating event last. Seeds are fixed and
-//! ECDSA signing is deterministic (RFC 6979), so the bytes are the same on every run.
+//! state that refuses an event, the refused event beside one keripy accepts; one KEL for each
+//! deviation from keripy the conformance spec lists, the deviating event last; and an identity
+//! that moves from a P-256 key to ML-DSA-65 keys. Seeds are fixed and signing is deterministic,
+//! ECDSA's and ML-DSA's too, so the bytes are the same on every run.
 // Each test binary uses part of this module.
 #![allow(dead_code)]
 
@@ -15,6 +16,7 @@ use kerita::message::{Message, SourceSeal};
 use kerita::primitive::{IndexedSignature, Primitive, Refusal};
 use kerita::threshold::{Threshold, Weight};
 use kerita_cesr::count;
+use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
 
 pub struct Case {
     pub name: &'static str,
@@ -25,8 +27,8 @@ pub struct Case {
 
 pub enum Step {
     Built(Box<Message>),
-    /// The text of a message whose event keripy refuses as it reads it, which the crate does not
-    /// build.
+    /// The text of a message the crate does not build: keripy refuses its event as it reads it,
+    /// or its signature verifies under no key the event lists.
     Forged(String),
 }
 
@@ -53,23 +55,54 @@ fn built(messages: Vec<Message>) -> Vec<Step> {
         .collect()
 }
 
-struct Key(p256::ecdsa::SigningKey);
+enum Key {
+    P256(p256::ecdsa::SigningKey),
+    MlDsa65(Box<SigningKey<MlDsa65>>),
+}
 
 impl Key {
+    /// The P-256 key of a name.
     fn new(name: &str) -> Result<Self, Refusal> {
         let seed = blake3::hash(name.as_bytes());
         p256::ecdsa::SigningKey::from_slice(seed.as_bytes())
-            .map(Self)
+            .map(Self::P256)
             .map_err(|e| Refusal::Malformed(e.to_string()))
     }
 
-    fn public(&self) -> Result<Primitive, Refusal> {
-        self.coded("1AAJ")
+    fn mldsa65(name: &str) -> Self {
+        let seed: [u8; 32] = blake3::hash(name.as_bytes()).into();
+        Self::MlDsa65(Box::new(SigningKey::from_seed(&seed.into())))
     }
 
-    /// The key under `code`: `1AAJ` transferable, `1AAI` not.
+    fn public(&self) -> Result<Primitive, Refusal> {
+        self.coded(match self {
+            Self::P256(_) => "1AAJ",
+            Self::MlDsa65(_) => "2AAE",
+        })
+    }
+
+    /// The key under `code`: a P-256 key is `1AAJ` transferable, `1AAI` not.
     fn coded(&self, code: &str) -> Result<Primitive, Refusal> {
-        Primitive::new(code, self.0.verifying_key().to_sec1_point(true).as_bytes())
+        match self {
+            Self::P256(key) => {
+                Primitive::new(code, key.verifying_key().to_sec1_point(true).as_bytes())
+            }
+            Self::MlDsa65(key) => Primitive::new(code, &key.verifying_key().encode()),
+        }
+    }
+
+    fn sign(&self, text: &str) -> Result<Vec<u8>, Refusal> {
+        match self {
+            Self::P256(key) => {
+                let signature: p256::ecdsa::Signature = key.sign(text.as_bytes());
+                Ok(signature.to_bytes().to_vec())
+            }
+            Self::MlDsa65(key) => key
+                .expanded_key()
+                .sign_deterministic(text.as_bytes(), &[])
+                .map(|signature| signature.encode().to_vec())
+                .map_err(|e| Refusal::Malformed(e.to_string())),
+        }
     }
 
     fn digest(&self) -> Result<Primitive, Refusal> {
@@ -123,9 +156,8 @@ fn signed(event: &Event, signers: &[(&Key, u32, Option<u32>)]) -> Result<Message
     signers.iter().try_fold(
         Message::new(event.clone()),
         |message, (key, index, ondex)| {
-            let signature: p256::ecdsa::Signature = key.0.sign(event.text().as_bytes());
             let public = key.public()?;
-            let indexed = IndexedSignature::new(&public, *index, *ondex, &signature.to_bytes())?;
+            let indexed = IndexedSignature::new(&public, *index, *ondex, &key.sign(event.text())?)?;
             message.signed(&public, indexed)
         },
     )
@@ -431,9 +463,7 @@ fn forged(
     let message = signers.iter().try_fold(
         Message::new(twin.clone()),
         |message, (key, index, ondex)| {
-            let signature: p256::ecdsa::Signature = key.0.sign(text.as_bytes());
-            let indexed =
-                IndexedSignature::new(&key.public()?, *index, *ondex, &signature.to_bytes())?;
+            let indexed = IndexedSignature::new(&key.public()?, *index, *ondex, &key.sign(&text)?)?;
             Ok::<_, Refusal>(message.with_signature(indexed))
         },
     )?;
@@ -1307,6 +1337,68 @@ fn inception_past_zero() -> Result<Case, Refusal> {
     })
 }
 
+/// An identity whose P-256 key hands over to ML-DSA-65 keys: rotation 1 seats the first of them,
+/// rotation 2 the next 2, each signing under 2 different indices, and rotation 3 a committed key
+/// beside a new one, which signs into the current list alone. A rotation signed by a key it does
+/// not list is refused, and one without a committed key's signature waits.
+fn post_quantum() -> Result<Case, Refusal> {
+    let old = Key::new("post-quantum")?;
+    let keys: Vec<Key> = (0..5)
+        .map(|n| Key::mldsa65(&format!("post-quantum-{n}")))
+        .collect();
+    let [new, thief] = ["post-quantum-new", "post-quantum-thief"].map(Key::mldsa65);
+    let icp = incepted(&old, at(&keys, 0)?, |d| Draft {
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let pair = |first: &Key, second: &Key| -> Result<Vec<Primitive>, Refusal> {
+        Ok(vec![first.public()?, second.public()?])
+    };
+    let next = vec![at(&keys, 1)?.digest()?, at(&keys, 2)?.digest()?];
+    let rot1 = rotated(Ilk::Rotation, &icp, at(&keys, 0)?, at(&keys, 1)?, |d| {
+        Draft {
+            next_threshold: Some(Threshold::Count(2)),
+            next_digests: next,
+            ..d
+        }
+    })?;
+    let crossed = pair(at(&keys, 2)?, at(&keys, 1)?)?;
+    let next = vec![at(&keys, 3)?.digest()?, at(&keys, 4)?.digest()?];
+    let rot2 = rotated(Ilk::Rotation, &rot1, at(&keys, 2)?, at(&keys, 3)?, |d| {
+        Draft {
+            key_threshold: Some(Threshold::Count(2)),
+            keys: crossed,
+            next_digests: next,
+            ..d
+        }
+    })?;
+    let beside = pair(&new, at(&keys, 3)?)?;
+    let rot3 = rotated(Ilk::Rotation, &rot2, &new, at(&keys, 4)?, |d| Draft {
+        key_threshold: Some(Threshold::Count(2)),
+        keys: beside,
+        ..d
+    })?;
+    Ok(Case {
+        name: "post-quantum",
+        why: None,
+        steps: vec![
+            Step::Built(Box::new(signed(&icp, &[(&old, 0, Some(0))])?)),
+            forged(&rot1, str::to_owned, &[(&thief, 0, Some(0))])?,
+            Step::Built(Box::new(signed(&rot1, &[(at(&keys, 0)?, 0, Some(0))])?)),
+            Step::Built(Box::new(signed(&rot2, &[(at(&keys, 2)?, 0, Some(1))])?)),
+            Step::Built(Box::new(signed(
+                &rot2,
+                &[(at(&keys, 2)?, 0, Some(1)), (at(&keys, 1)?, 1, Some(0))],
+            )?)),
+            Step::Built(Box::new(signed(&rot3, &[(&new, 0, None)])?)),
+            Step::Built(Box::new(signed(
+                &rot3,
+                &[(&new, 0, None), (at(&keys, 3)?, 1, Some(0))],
+            )?)),
+        ],
+    })
+}
+
 pub fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(vec![
         identity()?,
@@ -1331,5 +1423,6 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
         seal_source_couple_at_zero()?,
         witness_threshold_first()?,
         inception_past_zero()?,
+        post_quantum()?,
     ])
 }
