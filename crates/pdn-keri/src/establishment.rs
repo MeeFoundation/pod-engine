@@ -22,12 +22,12 @@ impl Establishment {
     /// refused, before it is read, over the size a statement of its event's next keys reaches.
     pub fn read(bytes: &[u8], limits: &Limits) -> Result<(Self, usize), Refusal> {
         let (message, used) = Message::read(bytes, limits)?;
-        // Every entry a device's: the domain tag and the SAID, then 13 quadlets an entry.
+        // Every entry a device's: the domain tag and the SAID, then a role and a key an entry.
         let largest = message
             .event()
             .next_digests()
             .len()
-            .saturating_mul(13)
+            .saturating_mul(653)
             .saturating_add(14);
         let (roles, more) = RoleStatement::read(bytes.get(used..).unwrap_or_default(), largest)?;
         Ok((Self { message, roles }, used.saturating_add(more)))

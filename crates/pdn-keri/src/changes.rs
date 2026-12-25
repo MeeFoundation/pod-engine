@@ -1,6 +1,8 @@
 //! What a rotation changes, read from the rotation and the previous establishment event and
 //! from nothing its sender says (ADR-0017 DR-29). Spec: `pdn-keri/rotations`.
 
+use std::collections::BTreeSet;
+
 use kerita::event::{Event, Seal};
 use kerita::primitive::{Primitive, Refusal};
 
@@ -50,14 +52,16 @@ impl Changes {
             .iter()
             .map(rules::commitment)
             .collect::<Result<Vec<_>, _>>()?;
+        let signing: BTreeSet<&str> = signing.iter().map(Primitive::to_text).collect();
         let device = |key: &RecordKey| Device::new(state.prefix(), key.clone());
-        let listed = |side: &[Entry<'_>], key: &RecordKey| {
-            side.iter().any(|(_, role)| role.record_key() == Some(key))
-        };
         let devices = |from: &[Entry<'_>], absent_in: &[Entry<'_>]| {
+            let listed: BTreeSet<&RecordKey> = absent_in
+                .iter()
+                .filter_map(|(_, role)| role.record_key())
+                .collect();
             from.iter()
                 .filter_map(|(_, role)| role.record_key())
-                .filter(|key| !listed(absent_in, key))
+                .filter(|key| !listed.contains(key))
                 .map(device)
                 .collect::<Result<Vec<_>, _>>()
         };
@@ -65,7 +69,7 @@ impl Changes {
             .iter()
             .filter_map(|(digest, role)| Some((digest, role.record_key()?)))
             .filter(|(digest, key)| {
-                !signing.contains(digest)
+                !signing.contains(digest.to_text())
                     && after
                         .iter()
                         .any(|(now, role)| role.record_key() == Some(key) && now != *digest)
@@ -91,7 +95,7 @@ impl Changes {
             co_signer: CoSigner {
                 signs: co_signer_before
                     .as_ref()
-                    .is_some_and(|digest| signing.contains(digest)),
+                    .is_some_and(|digest| signing.contains(digest.to_text())),
                 before: co_signer_before,
                 after: co_signer(&after),
             },
@@ -143,16 +147,21 @@ fn entries<'a>(digests: &'a [Primitive], roles: &'a RoleStatement) -> Vec<Entry<
 
 /// The recovery commitments of `from` that `absent_in` does not hold under the same kind.
 fn recovery(from: &[Entry<'_>], absent_in: &[Entry<'_>]) -> Vec<(Recovery, Primitive)> {
+    let held: BTreeSet<(Recovery, &str)> = absent_in
+        .iter()
+        .filter_map(recovery_commitment)
+        .map(|(kind, digest)| (kind, digest.to_text()))
+        .collect();
     from.iter()
-        .filter_map(|(digest, role)| match role {
-            Role::Recovery(kind) => Some((*kind, *digest)),
-            Role::Device(_) | Role::CoSigner => None,
-        })
-        .filter(|(kind, digest)| {
-            !absent_in
-                .iter()
-                .any(|(other, role)| other == digest && **role == Role::Recovery(*kind))
-        })
+        .filter_map(recovery_commitment)
+        .filter(|(kind, digest)| !held.contains(&(*kind, digest.to_text())))
         .map(|(kind, digest)| (kind, digest.clone()))
         .collect()
+}
+
+fn recovery_commitment<'a>((digest, role): &Entry<'a>) -> Option<(Recovery, &'a Primitive)> {
+    match role {
+        Role::Recovery(kind) => Some((*kind, digest)),
+        Role::Device(_) | Role::CoSigner => None,
+    }
 }

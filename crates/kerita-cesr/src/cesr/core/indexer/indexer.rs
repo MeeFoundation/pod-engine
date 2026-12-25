@@ -198,8 +198,10 @@ mod tests {
     #[case(IndexedSigCode::Ed25519, 88)]
     #[case(IndexedSigCode::Ed25519Crt, 88)]
     #[case(IndexedSigCode::Ed448, 156)]
+    #[case(IndexedSigCode::MLDSA65, 4416)]
     #[case(IndexedSigCode::Ed25519Big, 92)]
     #[case(IndexedSigCode::Ed448Big, 160)]
+    #[case(IndexedSigCode::MLDSA65Big, 4420)]
     fn full_size(#[case] code: IndexedSigCode, #[case] expected: usize) {
         let raw = vec![0u8; code.raw_size()];
         let indexer = Indexer::new(code, 0, Some(0), Cow::Owned(raw));
@@ -305,7 +307,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1)]
     #[case(IndexedSigCode::ECDSA256r1Crt)]
     #[case(IndexedSigCode::Ed448)]
+    #[case(IndexedSigCode::MLDSA65)]
     #[case(IndexedSigCode::Ed448Crt)]
+    #[case(IndexedSigCode::MLDSA65Crt)]
     #[case(IndexedSigCode::Ed25519Big)]
     #[case(IndexedSigCode::Ed25519BigCrt)]
     #[case(IndexedSigCode::ECDSA256k1Big)]
@@ -313,7 +317,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big)]
     #[case(IndexedSigCode::ECDSA256r1BigCrt)]
     #[case(IndexedSigCode::Ed448Big)]
+    #[case(IndexedSigCode::MLDSA65Big)]
     #[case(IndexedSigCode::Ed448BigCrt)]
+    #[case(IndexedSigCode::MLDSA65BigCrt)]
     fn full_size_matches_qb64_len(#[case] code: IndexedSigCode) {
         let raw = vec![0u8; code.raw_size()];
         let indexer = IndexerBuilder::new()

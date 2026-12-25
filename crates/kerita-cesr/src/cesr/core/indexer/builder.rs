@@ -706,10 +706,12 @@ mod tests {
             IndexedSigCode::ECDSA256k1Crt,
             IndexedSigCode::ECDSA256r1Crt,
             IndexedSigCode::Ed448Crt,
+            IndexedSigCode::MLDSA65Crt,
             IndexedSigCode::Ed25519BigCrt,
             IndexedSigCode::ECDSA256k1BigCrt,
             IndexedSigCode::ECDSA256r1BigCrt,
             IndexedSigCode::Ed448BigCrt,
+            IndexedSigCode::MLDSA65BigCrt,
         ] {
             let raw_size = code.raw_size();
             let raw = vec![0u8; raw_size];
@@ -866,7 +868,7 @@ mod tests {
         assert_eq!(parsed.ondex(), None);
     }
 
-    /// Roundtrip all 16 codes through qb64 encode/decode.
+    /// Roundtrip every code through qb64 encode/decode.
     #[rstest]
     #[case(IndexedSigCode::Ed25519)]
     #[case(IndexedSigCode::Ed25519Crt)]
@@ -875,7 +877,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1)]
     #[case(IndexedSigCode::ECDSA256r1Crt)]
     #[case(IndexedSigCode::Ed448)]
+    #[case(IndexedSigCode::MLDSA65)]
     #[case(IndexedSigCode::Ed448Crt)]
+    #[case(IndexedSigCode::MLDSA65Crt)]
     #[case(IndexedSigCode::Ed25519Big)]
     #[case(IndexedSigCode::Ed25519BigCrt)]
     #[case(IndexedSigCode::ECDSA256k1Big)]
@@ -883,7 +887,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big)]
     #[case(IndexedSigCode::ECDSA256r1BigCrt)]
     #[case(IndexedSigCode::Ed448Big)]
+    #[case(IndexedSigCode::MLDSA65Big)]
     #[case(IndexedSigCode::Ed448BigCrt)]
+    #[case(IndexedSigCode::MLDSA65BigCrt)]
     fn from_qb64_roundtrip_all_codes(#[case] code: IndexedSigCode) {
         let raw = vec![0xAB_u8; code.raw_size()];
         let original = IndexerBuilder::new()
@@ -942,7 +948,7 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// Roundtrip all 16 codes through qb2 encode/decode.
+    /// Roundtrip every code through qb2 encode/decode.
     #[rstest]
     #[case(IndexedSigCode::Ed25519)]
     #[case(IndexedSigCode::Ed25519Crt)]
@@ -951,7 +957,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1)]
     #[case(IndexedSigCode::ECDSA256r1Crt)]
     #[case(IndexedSigCode::Ed448)]
+    #[case(IndexedSigCode::MLDSA65)]
     #[case(IndexedSigCode::Ed448Crt)]
+    #[case(IndexedSigCode::MLDSA65Crt)]
     #[case(IndexedSigCode::Ed25519Big)]
     #[case(IndexedSigCode::Ed25519BigCrt)]
     #[case(IndexedSigCode::ECDSA256k1Big)]
@@ -959,7 +967,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big)]
     #[case(IndexedSigCode::ECDSA256r1BigCrt)]
     #[case(IndexedSigCode::Ed448Big)]
+    #[case(IndexedSigCode::MLDSA65Big)]
     #[case(IndexedSigCode::Ed448BigCrt)]
+    #[case(IndexedSigCode::MLDSA65BigCrt)]
     fn from_qb2_roundtrip_all_codes(#[case] code: IndexedSigCode) {
         let raw = vec![0xCD_u8; code.raw_size()];
         let original = IndexerBuilder::new()

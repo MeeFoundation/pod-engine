@@ -7,7 +7,7 @@ use crate::primitive::{IndexedSignature, Primitive};
 
 const LIMITS: Limits = Limits {
     body: 4_096,
-    list: 384,
+    list: 2_048,
     attachments: 4_096,
 };
 

@@ -16,14 +16,14 @@ PIN = os.environ["KERIPY_PIN"]
 # Keys, the digest and signatures of the subset, then the structural codes a
 # native body is built from: numbers, tags, Base64 strings for weights.
 MATTER = {
-    "D", "B", "1AAJ", "1AAI",
+    "D", "B", "1AAJ", "1AAI", "2AAE",
     "E",
-    "0B", "0I",
+    "0B", "0I", "1AAV",
     "M", "0H", "R", "N", "S", "T", "0A", "U",
     "0J", "0K", "X", "1AAF", "0L", "0M", "Y", "1AAN", "0N", "0O", "Z",
     "4A", "5A", "6A", "7AAA", "8AAA", "9AAA",
 }
-INDEXER = {"A", "B", "E", "F", "2A", "2B", "2E", "2F"}
+INDEXER = {"A", "B", "E", "F", "0G", "0H", "2A", "2B", "2E", "2F", "3G", "3H"}
 COUNTER = {
     "-B", "--B", "-C", "--C", "-F", "--F", "-J", "--J", "-K", "--K", "-L", "--L",
     "-M", "--M", "-Q", "--Q", "-S", "--S", "-T", "--T", "-_AAA",

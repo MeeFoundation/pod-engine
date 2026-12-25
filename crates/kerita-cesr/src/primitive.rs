@@ -139,18 +139,19 @@ impl IndexedSignature {
         ondex: Option<u32>,
         raw: &[u8],
     ) -> Result<Self, Refusal> {
-        let p256 = match key.code() {
-            "D" | "B" => false,
-            "1AAJ" | "1AAI" => true,
+        // One index in both lists, the current list alone, 2 different indices.
+        let (same, current, two) = match key.code() {
+            "D" | "B" => ("A", "B", "2A"),
+            "1AAJ" | "1AAI" => ("E", "F", "2E"),
+            "2AAE" => ("0G", "0H", "3G"),
             other => return Err(Refusal::Unsupported(other.to_owned())),
         };
-        let small = |both: &str, current: &str| match ondex {
-            None => current.to_owned(),
-            Some(o) if o == index => both.to_owned(),
-            Some(_) => alloc::format!("2{both}"),
+        let code = match ondex {
+            None => current,
+            Some(o) if o == index => same,
+            Some(_) => two,
         };
-        let code = small(if p256 { "E" } else { "A" }, if p256 { "F" } else { "B" });
-        let code: IndexedSigCode = IndexedSigCode::from_hard(&code)
+        let code: IndexedSigCode = IndexedSigCode::from_hard(code)
             .map_err(|e| Refusal::Malformed(alloc::format!("{e:?}")))?
             .for_index(index.max(ondex.unwrap_or(0)));
         let builder = IndexerBuilder::new().with_code(code);
@@ -167,6 +168,16 @@ impl IndexedSignature {
 
     /// The indexed signature `text` holds, and nothing after it.
     pub fn read(text: &str) -> Result<Self, Refusal> {
+        match Self::read_prefix(text)? {
+            (signature, used) if used == text.len() => Ok(signature),
+            _ => Err(Refusal::Malformed(alloc::format!(
+                "{text}: more than one signature"
+            ))),
+        }
+    }
+
+    /// The indexed signature `text` starts with, and how many characters it takes.
+    pub fn read_prefix(text: &str) -> Result<(Self, usize), Refusal> {
         let (indexer, used) = IndexerBuilder::new()
             .from_qb64(text.as_bytes())
             .map_err(|e| {
@@ -183,18 +194,14 @@ impl IndexedSignature {
         if !subset::INDEXED_SIGNATURES.contains(&code) {
             return Err(Refusal::Unsupported(code.to_owned()));
         }
-        if used != text.len() {
-            return Err(Refusal::Malformed(alloc::format!(
-                "{text}: more than one signature"
-            )));
-        }
-        Ok(Self {
+        let signature = Self {
             code,
             index: indexer.index(),
             ondex: indexer.ondex(),
             raw: indexer.raw().to_vec(),
             text: indexer.to_qb64(),
-        })
+        };
+        Ok((signature, used))
     }
 
     pub fn code(&self) -> &'static str {

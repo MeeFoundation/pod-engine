@@ -1,6 +1,6 @@
 //! Keys from fixed seeds, events signed and receipted with them, and Alice's KEL built from the
-//! crate's drafts. Seeds are fixed and ECDSA signing is deterministic (RFC 6979), so the bytes
-//! are the same on every run.
+//! crate's drafts. Seeds are fixed and signing is deterministic, ML-DSA's and ECDSA's too, so
+//! the bytes are the same on every run.
 // Each test binary uses part of this module.
 #![allow(dead_code)]
 // A helper of the tests fails by panicking, as a test does.
@@ -10,6 +10,7 @@ use ed25519_dalek::Signer as _;
 use kerita::event::{Draft, Event, Limits};
 use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Primitive};
+use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
 use pdn_keri::draft::{self, Act, Drafted, Inception, Signer};
 use pdn_keri::establishment::Establishment;
 use pdn_keri::roles::{RecordKey, Recovery};
@@ -31,22 +32,46 @@ pub trait Signs {
     }
 }
 
-/// A P-256 key, as a device holds.
-pub struct Key(p256::ecdsa::SigningKey);
+/// An ML-DSA-65 key, as a device holds.
+pub struct Key(SigningKey<MlDsa65>);
 
 impl Key {
     pub fn new(name: &str) -> Self {
-        Self(p256::ecdsa::SigningKey::from_slice(blake3::hash(name.as_bytes()).as_bytes()).unwrap())
+        let seed: [u8; 32] = blake3::hash(name.as_bytes()).into();
+        Self(SigningKey::from_seed(&seed.into()))
     }
 }
 
 impl Signs for Key {
     fn public(&self) -> Primitive {
-        Primitive::new(
-            "1AAJ",
-            self.0.verifying_key().to_sec1_point(true).as_bytes(),
-        )
-        .unwrap()
+        Primitive::new("2AAE", &self.0.verifying_key().encode()).unwrap()
+    }
+
+    fn sign(&self, text: &[u8]) -> Vec<u8> {
+        let signature = self.0.expanded_key().sign_deterministic(text, &[]).unwrap();
+        signature.encode().to_vec()
+    }
+}
+
+/// A P-256 key, which no device's entry takes.
+pub struct P256Key(p256::ecdsa::SigningKey);
+
+impl P256Key {
+    pub fn new(name: &str) -> Self {
+        Self(p256::ecdsa::SigningKey::from_slice(blake3::hash(name.as_bytes()).as_bytes()).unwrap())
+    }
+}
+
+impl P256Key {
+    /// The key under `code`: `1AAJ` transferable, `1AAI` not.
+    pub fn coded(&self, code: &str) -> Primitive {
+        Primitive::new(code, self.0.verifying_key().to_sec1_point(true).as_bytes()).unwrap()
+    }
+}
+
+impl Signs for P256Key {
+    fn public(&self) -> Primitive {
+        self.coded("1AAJ")
     }
 
     fn sign(&self, text: &[u8]) -> Vec<u8> {

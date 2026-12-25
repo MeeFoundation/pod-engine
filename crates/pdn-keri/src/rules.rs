@@ -1,22 +1,21 @@
 //! The rules over an establishment event that read no receipt, each with a refusal of its own.
 //! Spec: `pdn-keri/validation`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kerita::event::{Event, Seal};
 use kerita::primitive::{Primitive, Refusal};
 use kerita::threshold::{Threshold, Weight};
 
-use crate::roles::{RecordKey, Role, RoleStatement};
+use crate::roles::{DEVICE_KEY, RecordKey, Role, RoleStatement};
 use crate::state::IdentityState;
 
-/// The bytes a KEL's events and role statements sum to at most (ADR-0017 DR-13).
-pub const SIZE_LIMIT: usize = 1_048_576;
+/// The bytes a KEL's events and role statements sum to at most.
+pub const SIZE_LIMIT: usize = 67_108_864;
 /// The devices a role statement lists at most (ADR-0017 DR-6).
 pub const DEVICES: usize = 32;
 const WITNESSES: usize = 3;
 const NON_TRANSFERABLE: [&str; 2] = ["B", "1AAI"];
-const P256: &str = "1AAJ";
 const ESTABLISHMENT_ONLY: &str = "EO";
 
 /// The rule an establishment event is refused under.
@@ -54,7 +53,7 @@ pub enum Rule {
     RecordKeyTwice,
     #[error("a record key that a rotation dropped")]
     RecordKeyDropped,
-    #[error("a device's key of another type than P-256")]
+    #[error("a device's key of another type than ML-DSA-65")]
     DeviceKeyType,
     #[error("fewer than 3 witnesses")]
     Witnesses,
@@ -75,7 +74,7 @@ pub(crate) struct Subject<'a> {
     pub exposed: &'a [(usize, usize)],
 }
 
-/// What an event that passes leaves for the next one.
+/// What an event that passes leaves for the next one; `dropped` holds its own drops alone.
 pub(crate) struct Passed {
     pub dropped: BTreeSet<RecordKey>,
     pub size: usize,
@@ -119,9 +118,10 @@ pub(crate) fn listed(
     cuts: &[Primitive],
     adds: &[Primitive],
 ) -> Vec<Primitive> {
+    let cut: BTreeSet<&str> = cuts.iter().map(Primitive::to_text).collect();
     previous
         .iter()
-        .filter(|w| !cuts.contains(w))
+        .filter(|w| !cut.contains(w.to_text()))
         .chain(adds)
         .cloned()
         .collect()
@@ -179,7 +179,7 @@ fn shape(subject: &Subject<'_>) -> Result<(), Rule> {
         ([key], [weight]) if is(*weight, (1, 1)) => key,
         _ => return Err(Rule::InceptionKeys),
     };
-    if key.code() == P256 {
+    if key.code() == DEVICE_KEY {
         Ok(())
     } else {
         Err(Rule::DeviceKeyType)
@@ -218,7 +218,7 @@ fn weights(event: &Event, roles: &RoleStatement) -> Result<(), Rule> {
 }
 
 /// Each signer's key carries the weight the previous event committed at the digest it exposes,
-/// and a device's key is a P-256 key.
+/// and a device's key is an ML-DSA-65 key.
 fn signers(subject: &Subject<'_>) -> Result<(), Rule> {
     let Some(previous) = subject.previous else {
         return Ok(());
@@ -231,12 +231,12 @@ fn signers(subject: &Subject<'_>) -> Result<(), Rule> {
             _ => return Err(Rule::CurrentWeight),
         }
         let device = matches!(previous.roles().roles().get(slot), Some(Role::Device(_)));
-        let p256 = subject
+        let mldsa = subject
             .event
             .keys()
             .get(index)
-            .is_some_and(|k| k.code() == P256);
-        if device && !p256 {
+            .is_some_and(|k| k.code() == DEVICE_KEY);
+        if device && !mldsa {
             return Err(Rule::DeviceKeyType);
         }
         Ok(())
@@ -248,7 +248,14 @@ fn carried(subject: &Subject<'_>) -> Result<(), Rule> {
     let Some(previous) = subject.previous else {
         return Ok(());
     };
-    let before = previous.key_state().next_digests();
+    let before: BTreeMap<&str, &Role> = previous
+        .key_state()
+        .next_digests()
+        .iter()
+        .map(Primitive::to_text)
+        .zip(previous.roles().roles())
+        .rev()
+        .collect();
     let kept = subject
         .event
         .next_digests()
@@ -256,9 +263,7 @@ fn carried(subject: &Subject<'_>) -> Result<(), Rule> {
         .zip(subject.roles.roles())
         .all(|(digest, role)| {
             before
-                .iter()
-                .position(|d| d == digest)
-                .and_then(|slot| previous.roles().roles().get(slot))
+                .get(digest.to_text())
                 .is_none_or(|was| same_role(was, role))
         });
     if kept { Ok(()) } else { Err(Rule::RoleChanged) }
@@ -272,7 +277,7 @@ fn same_role(a: &Role, b: &Role) -> bool {
     }
 }
 
-/// The record keys dropped so far, this statement's own drops among them.
+/// The record keys the previous statement lists and this one drops.
 fn devices(
     previous: Option<&IdentityState>,
     roles: &RoleStatement,
@@ -295,7 +300,6 @@ fn devices(
         .roles()
         .record_keys()
         .filter(|key| !distinct.contains(key))
-        .chain(previous.dropped())
         .cloned()
         .collect())
 }

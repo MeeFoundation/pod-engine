@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 const LIMITS: Limits = Limits {
     body: 16_384,
-    list: 384,
+    list: 2_048,
     attachments: 4_096,
 };
 

@@ -232,6 +232,12 @@ pub enum MatterCode {
     /// Empty value for Nonce, UUID, or related fields (`1AAP`).
     #[strum(serialize = "1AAP")]
     Empty,
+    /// ML-DSA-65 signature (`1AAV`).
+    #[strum(serialize = "1AAV")]
+    MLDSA65Sig,
+    /// ML-DSA-65 verification key, basic derivation (`2AAE`).
+    #[strum(serialize = "2AAE")]
+    MLDSA65,
     /// Testing only: fixed special values with non-empty raw, lead size 0 (`1__-`).
     #[strum(serialize = "1__-")]
     TBD0S,
@@ -632,6 +638,7 @@ impl MatterCode {
                 | Self::Ed448Sig
                 | Self::ECDSA256r1N
                 | Self::ECDSA256r1
+                | Self::MLDSA65
         )
     }
 
@@ -661,6 +668,7 @@ impl MatterCode {
                 | Self::Ed448
                 | Self::ECDSA256r1N
                 | Self::ECDSA256r1
+                | Self::MLDSA65
         )
     }
 
@@ -668,7 +676,7 @@ impl MatterCode {
     #[must_use]
     #[allow(
         clippy::too_many_lines,
-        reason = "exhaustive lookup table over 110 CESR code variants"
+        reason = "exhaustive lookup table over the CESR code variants"
     )]
     pub const fn get_sizage(&self) -> Sizage {
         match self {
@@ -721,6 +729,8 @@ impl MatterCode {
             }
             Self::Ed448N | Self::Ed448 => Sizage::new(4, 0, 0, SizeType::Fixed(80), 0),
             Self::Ed448Sig => Sizage::new(4, 0, 0, SizeType::Fixed(156), 0),
+            Self::MLDSA65Sig => Sizage::new(4, 0, 0, SizeType::Fixed(4416), 0),
+            Self::MLDSA65 => Sizage::new(4, 0, 0, SizeType::Fixed(2608), 1),
             Self::Tag4 => Sizage::new(4, 4, 0, SizeType::Fixed(8), 0),
             Self::DateTime => Sizage::new(4, 0, 0, SizeType::Fixed(36), 0),
             Self::X25519CipherSalt => Sizage::new(4, 0, 0, SizeType::Fixed(100), 0),
@@ -981,6 +991,8 @@ mod tests {
     #[case("1AAC_payload", Ok(MatterCode::Ed448N))]
     #[case("1AAD_payload", Ok(MatterCode::Ed448))]
     #[case("1AAE_payload", Ok(MatterCode::Ed448Sig))]
+    #[case("1AAV_payload", Ok(MatterCode::MLDSA65Sig))]
+    #[case("2AAE_payload", Ok(MatterCode::MLDSA65))]
     #[case("1AAF_payload", Ok(MatterCode::Tag4))]
     #[case("1AAG_payload", Ok(MatterCode::DateTime))]
     #[case("1AAH_payload", Ok(MatterCode::X25519CipherSalt))]
@@ -1105,6 +1117,8 @@ mod tests {
     #[case(with_payload!(&[0xD4, 0x00, 0x02]), Ok(MatterCode::Ed448N))]
     #[case(with_payload!(&[0xD4, 0x00, 0x03]), Ok(MatterCode::Ed448))]
     #[case(with_payload!(&[0xD4, 0x00, 0x04]), Ok(MatterCode::Ed448Sig))]
+    #[case(with_payload!(&[0xD4, 0x00, 0x15]), Ok(MatterCode::MLDSA65Sig))]
+    #[case(with_payload!(&[0xD8, 0x00, 0x04]), Ok(MatterCode::MLDSA65))]
     #[case(with_payload!(&[0xD4, 0x00, 0x05]), Ok(MatterCode::Tag4))]
     #[case(with_payload!(&[0xD4, 0x00, 0x06]), Ok(MatterCode::DateTime))]
     #[case(with_payload!(&[0xD4, 0x00, 0x07]), Ok(MatterCode::X25519CipherSalt))]
@@ -1229,6 +1243,8 @@ mod tests {
     #[case(MatterCode::Ed25519Seed, Ok(32))] // ((44 - 1) * 3 / 4) - 0 = 32
     #[case(MatterCode::Ed25519Sig, Ok(64))] // ((88 - 2) * 3 / 4) - 0 = 64
     #[case(MatterCode::Ed448Sig, Ok(114))] // ((156 - 4) * 3 / 4) - 0 = 114
+    #[case(MatterCode::MLDSA65Sig, Ok(3309))] // ((4416 - 4) * 3 / 4) - 0 = 3309
+    #[case(MatterCode::MLDSA65, Ok(1952))] // ((2608 - 4) * 3 / 4) - 1 = 1952
     #[case(MatterCode::Label1, Ok(1))] // ((4 - 1) * 3 / 4) - 1 = 1
     #[case(
         MatterCode::StrB64_L0,
@@ -1306,6 +1322,8 @@ mod tests {
     #[case(MatterCode::Ed448N, 4, 0, 0, Some(80_u16), 0)]
     #[case(MatterCode::Ed448, 4, 0, 0, Some(80_u16), 0)]
     #[case(MatterCode::Ed448Sig, 4, 0, 0, Some(156_u16), 0)]
+    #[case(MatterCode::MLDSA65Sig, 4, 0, 0, Some(4416_u16), 0)]
+    #[case(MatterCode::MLDSA65, 4, 0, 0, Some(2608_u16), 1)]
     #[case(MatterCode::DateTime, 4, 0, 0, Some(36_u16), 0)]
     #[case(MatterCode::X25519CipherSalt, 4, 0, 0, Some(100_u16), 0)]
     #[case(MatterCode::ECDSA256r1N, 4, 0, 0, Some(48_u16), 0)]
@@ -1383,7 +1401,7 @@ mod tests {
         assert_eq!(sizage.ls(), expected_ls, "ls mismatch for {code:?}");
         match (sizage.fs(), &expected_fs) {
             (SizeType::Fixed(a), Some(b)) => {
-                assert_eq!(u16::from(*a), *b, "fs mismatch for {code:?}");
+                assert_eq!(*a, *b, "fs mismatch for {code:?}");
             }
             (SizeType::Small | SizeType::Large, None) => {}
             (SizeType::Fixed(_), None) | (SizeType::Small | SizeType::Large, Some(_)) => panic!(

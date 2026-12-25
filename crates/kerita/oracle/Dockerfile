@@ -11,9 +11,10 @@ ARG KERIPY_PIN
 RUN printf '%s' "$KERIPY_PIN" | grep -qxE '[0-9a-f]{40}' \
     || { echo "KERIPY_PIN is not a full commit hash: '$KERIPY_PIN'" >&2; exit 1; }
 
-# libsodium for pysodium, a compiler for keripy's native dependencies.
+# libsodium for pysodium, a compiler for keripy's native dependencies, openssl for the
+# deterministic ML-DSA signatures of determinism.py.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsodium23 git ca-certificates build-essential \
+    && apt-get install -y --no-install-recommends libsodium23 git ca-certificates build-essential openssl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY constraints.txt /opt/oracle/constraints.txt

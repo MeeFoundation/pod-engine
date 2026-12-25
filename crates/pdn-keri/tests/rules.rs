@@ -18,7 +18,9 @@ use pdn_keri::draft::{self, Act, Drafted, Signer};
 use pdn_keri::establishment::Establishment;
 use pdn_keri::roles::{Recovery, Role, RoleStatement};
 use pdn_keri::state::{Verdict, fold};
-use support::{Alice, EdKey, Kel, Signs, changed, fields, key, receipted, record, signed, signer};
+use support::{
+    Alice, EdKey, Kel, P256Key, Signs, changed, fields, key, receipted, record, signed, signer,
+};
 
 const HALF: (u64, u64) = (1, 2);
 const ONE: (u64, u64) = (1, 1);
@@ -548,28 +550,25 @@ fn a_dropped_record_key_is_never_listed_again() {
     assert!(kel.ask(&lamp.establishment(message)).is_ok());
 }
 
-/// An Ed25519 key that signs for the paper is accepted: the rule names devices. Refused: an
-/// Ed25519 key as the inception's current key, and an Ed25519 key that exposes a device's
-/// digest, by the validator, where `kerita` accepts it, and by the drafting.
+/// An Ed25519 key that signs for the paper is accepted: the rule names devices. Refused: a P-256
+/// key as the inception's current key, and a P-256 key that exposes a device's digest, by the
+/// validator, where `kerita` accepts it, and by the drafting.
 #[test]
-fn a_devices_key_is_a_p256_key() {
+fn a_devices_key_is_an_mldsa65_key() {
     let alice = Alice::new();
-    let phone = EdKey::new("phone-ed-0");
-    let ed25519_inception = inception(&alice, Ilk::Inception, &[(&phone, 0, None)], |d| {
+    let phone = P256Key::new("phone-p256-0");
+    let p256_inception = inception(&alice, Ilk::Inception, &[(&phone, 0, None)], |d| {
         d.keys = vec![phone.public()];
     });
-    assert_eq!(
-        refused(&Kel::new(), &ed25519_inception),
-        Rule::DeviceKeyType
-    );
+    assert_eq!(refused(&Kel::new(), &p256_inception), Rule::DeviceKeyType);
 
-    let ed25519 = EdKey::new("laptop-1");
+    let p256 = P256Key::new("laptop-1");
     let mut kel = alice.incepted();
     let linking = draft::rotate(
         kel.state(),
         &[signer(0, "phone", 1)],
         &[Act::Link {
-            next: ed25519.digest(),
+            next: p256.digest(),
             record_key: record("laptop"),
         }],
     )
@@ -582,7 +581,7 @@ fn a_devices_key_is_a_p256_key() {
         signer(0, "phone", 2),
         Signer {
             slot: 2,
-            key: ed25519.public(),
+            key: p256.public(),
             next: Some(key("laptop", 2).digest()),
         },
     ];
@@ -590,14 +589,14 @@ fn a_devices_key_is_a_p256_key() {
         draft::rotate(kel.state(), &signers, &[]),
         Err(draft::Refused::Rule(Rule::DeviceKeyType))
     );
-    // Rotation 2 of the KEL whose laptop key is a P-256 key, moved onto this KEL.
+    // Rotation 2 of the KEL whose laptop key is an ML-DSA-65 key, moved onto this KEL.
     let other = alice.with_laptop();
     let event = changed(&Alice::rotation_2(&other).event, |draft| {
         draft.prior = Some(kel.state().key_state().said().clone());
-        draft.keys[1] = ed25519.public();
+        draft.keys[1] = p256.public();
     });
     let phone = key("phone", 2);
-    let pair: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&ed25519, 1, Some(2))];
+    let pair: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&p256, 1, Some(2))];
     let message = receipted(signed(&event, pair), &kel.witnesses(), &alice.two());
     let rotation = Establishment::new(message, Alice::rotation_2(&other).roles);
     assert_eq!(refused(&kel, &rotation), Rule::DeviceKeyType);
@@ -671,7 +670,7 @@ fn an_event_lists_three_witnesses_under_a_majority() {
         refused(Rule::TransferableWitness)
     );
     assert_eq!(asked(&company[..1], &tellipod[2..], 2), Ok(3));
-    let p256 = Primitive::new("1AAI", key("company-witness", 0).public().raw()).unwrap();
+    let p256 = P256Key::new("company-witness-0").coded("1AAI");
     assert_eq!(asked(&[p256], &tellipod[2..], 2), Ok(3));
 }
 
