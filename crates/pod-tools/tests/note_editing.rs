@@ -2,6 +2,11 @@
 
 use pod_tools::notes::{Batch, BatchId, Change, CharId, NoteRef, Span, Step, Style, Text, Typing};
 
+/// A new batch id of one writer: a fold takes batches whoever wrote them.
+fn writers_batch_id() -> BatchId {
+    BatchId::by(pod_tools::PdnId::from_bytes([7; 32]))
+}
+
 fn typed(typing: &mut Typing, shown: &Text, after: NoteRef, text: &str) {
     typing.change(
         shown,
@@ -10,7 +15,7 @@ fn typed(typing: &mut Typing, shown: &Text, after: NoteRef, text: &str) {
             after,
             runs: vec![(text.to_owned(), Style::PLAIN)],
         },
-        pod_tools::notes::BatchId::random,
+        writers_batch_id,
     );
 }
 
@@ -76,11 +81,7 @@ fn a_restyle_writes_only_what_changed() {
     let shown = Text::fold([&first]);
     let bold = Style::BOLD;
     let changed = shown.chars.iter().map(|c| (c.id, bold)).collect();
-    typing.change(
-        &shown,
-        &Change::Restyle(changed),
-        pod_tools::notes::BatchId::random,
-    );
+    typing.change(&shown, &Change::Restyle(changed), writers_batch_id);
     let second = typing.take(2).unwrap();
     assert_eq!(second.steps.len(), 1, "{:?}", second.steps);
     assert!(matches!(
@@ -111,7 +112,7 @@ fn a_replacement_deletes_and_inserts() {
             after: NoteRef::Char(ids[0]),
             runs: vec![("u".to_owned(), Style::PLAIN)],
         },
-        pod_tools::notes::BatchId::random,
+        writers_batch_id,
     );
     let second = typing.take(2).unwrap();
     assert_eq!(Text::fold([&first, &second]).as_string(), "cut");
@@ -125,7 +126,7 @@ fn a_new_text_becomes_one_replace_of_what_changed() {
     let mut typing = Typing::default();
     let empty = Text::default();
     let start = Change::between(&empty, "Hello world").expect("a change");
-    typing.change(&empty, &start, BatchId::random);
+    typing.change(&empty, &start, writers_batch_id);
     let first = typing.take(1).expect("a batch");
     let shown = Text::fold([&first]);
     assert_eq!(shown.as_string(), "Hello world");
@@ -141,7 +142,7 @@ fn a_new_text_becomes_one_replace_of_what_changed() {
     );
 
     let shorter = Change::between(&shown, "Help world").expect("a change");
-    typing.change(&shown, &shorter, BatchId::random);
+    typing.change(&shown, &shorter, writers_batch_id);
     let second = typing.take(2).expect("a batch");
     assert_eq!(Text::fold([&first, &second]).as_string(), "Help world");
 }

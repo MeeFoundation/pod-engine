@@ -42,6 +42,10 @@ fn failed(error: impl std::fmt::Display) -> RecordsError {
 }
 
 impl Records for PodRecords {
+    fn identity(&self) -> PdnId {
+        self.identity
+    }
+
     async fn place(&self, kind: RecordKind, payload: &[u8]) -> Result<RecordRef, RecordsError> {
         self.runtime
             .pods()
@@ -165,6 +169,10 @@ impl Interrupted {
 }
 
 impl Records for Interrupted {
+    fn identity(&self) -> PdnId {
+        self.records.identity
+    }
+
     async fn place(&self, kind: RecordKind, payload: &[u8]) -> Result<RecordRef, RecordsError> {
         self.records.place(kind, payload).await
     }

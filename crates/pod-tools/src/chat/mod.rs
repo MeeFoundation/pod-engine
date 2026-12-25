@@ -39,10 +39,10 @@ pub const MAX_TEXT: usize = 65_536;
 /// The revision of every message's key: a message, once in its document, never changes.
 const REVISION: &str = "1";
 
-/// A message's key in the graph: its chat document's key ([`key_of`]) and its id,
-/// `<member>/<record>/<message>`.
-fn message_key(chat: &str, id: &str) -> String {
-    format!("{chat}/{id}")
+/// A message's key in the graph: its chat document's key ([`key_of`]), its writer and its id,
+/// `<member>/<record>/<writer>/<message>`, so one member's message never stands for another's.
+fn message_key(chat: &str, writer: &str, id: &str) -> String {
+    format!("{chat}/{writer}/{id}")
 }
 
 /// Registers chat with `graph`: its version, its type, and its materialization, which the engine
@@ -141,7 +141,7 @@ impl From<NodeView> for Message {
             at: millis(&view.at),
             chat: view
                 .key
-                .strip_suffix(&format!("/{}", view.name))
+                .strip_suffix(&format!("/{}/{}", view.author, view.name))
                 .unwrap_or(&view.key)
                 .to_owned(),
             id: view.name,
@@ -262,7 +262,7 @@ impl<'a, R: Records> Chat<'a, R> {
             let chat = key_of(&held.document.record);
             for (writer, posted) in &held.document.ops {
                 let id = posted.id.to_string();
-                let key = message_key(&chat, &id);
+                let key = message_key(&chat, &writer.to_string(), &id);
                 // A message written twice, as a retried append writes it, is shown once.
                 if messages.contains_key(&key) {
                     continue;
@@ -333,7 +333,8 @@ impl<'a, R: Records> Chat<'a, R> {
             .deliver(&[event(CHANGED, &self.partition)])
             .await?;
         delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
-        self.get(&key_of(&record), &posted.id.to_string())?
+        let writer = self.records.identity().to_string();
+        self.get(&key_of(&record), &writer, &posted.id.to_string())?
             .ok_or_else(|| {
                 ChatError::Graph(GraphError::Unavailable(format!(
                     "message {} was written and could not be read back",
@@ -364,15 +365,15 @@ impl<'a, R: Records> Chat<'a, R> {
         })
     }
 
-    /// The message `id` of the chat document `chat`, where the graph holds it.
+    /// The message `id` that `author` wrote in the chat document `chat`, where the graph holds it.
     ///
     /// # Errors
     ///
     /// Where the graph cannot be read.
-    pub fn get(&self, chat: &str, id: &str) -> Result<Option<Message>, GraphError> {
+    pub fn get(&self, chat: &str, author: &str, id: &str) -> Result<Option<Message>, GraphError> {
         Ok(self
             .handle
-            .named(&self.partition, KIND, &message_key(chat, id), id)?
+            .named(&self.partition, KIND, &message_key(chat, author, id), id)?
             .map(Message::from))
     }
 }

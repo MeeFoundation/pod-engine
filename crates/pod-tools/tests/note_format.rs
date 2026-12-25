@@ -8,6 +8,11 @@ use pod_tools::notes::{
 
 const VECTORS: &str = include_str!("vectors/notes.txt");
 
+/// A new batch id of one writer: a fold takes batches whoever wrote them.
+fn writers_batch_id() -> BatchId {
+    BatchId::by(pod_tools::PdnId::from_bytes([7; 32]))
+}
+
 fn lines() -> Vec<Vec<&'static str>> {
     VECTORS
         .lines()
@@ -129,7 +134,7 @@ fn the_shared_note_folds_show_alike() {
 
 fn written(style: Style, text: &str) -> Batch {
     Batch {
-        id: BatchId::random(),
+        id: writers_batch_id(),
         at: 1,
         steps: vec![Step::Insert {
             lamport: 1,
@@ -142,7 +147,7 @@ fn written(style: Style, text: &str) -> Batch {
 
 fn restyle(lamport: u64, attribute: Style, on: bool, of: &Batch, to: u32) -> Batch {
     Batch {
-        id: BatchId::random(),
+        id: writers_batch_id(),
         at: 2,
         steps: vec![Step::Restyle {
             lamport,
@@ -187,7 +192,7 @@ fn the_later_step_on_one_attribute_wins() {
 /// batch of no step.
 #[test]
 fn what_would_not_decode_is_not_encoded() {
-    let id = BatchId::random();
+    let id = writers_batch_id();
     let empty_text = Batch {
         id,
         at: 0,

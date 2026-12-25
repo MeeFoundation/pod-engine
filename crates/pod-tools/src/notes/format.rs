@@ -1,18 +1,40 @@
 //! A note's operations as bytes, version 2: spec `notes`, "A note's operations have one layout".
 
+use pdn_types::PdnId;
+
 use crate::bytes::Reader;
 use crate::mergeable::{Decoded, Format};
 
 const MAGIC: &[u8; 4] = b"NOTE";
 const VERSION: u8 = 2;
 
-/// A batch's id, 16 random bytes chosen when the batch starts; ordered by its bytes.
+/// A batch's id, chosen when the batch starts: 8 bytes that name its writer, then 8 random
+/// ones; ordered by its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BatchId(pub [u8; 16]);
 
 impl BatchId {
-    pub fn random() -> Self {
-        Self(rand::random())
+    /// A new id for a batch `writer` writes.
+    pub fn by(writer: PdnId) -> Self {
+        let mut id: [u8; 16] = rand::random();
+        for (to, from) in id.iter_mut().zip(Self::tag(writer)) {
+            *to = from;
+        }
+        Self(id)
+    }
+
+    /// Whether the id is one `writer` can have chosen; a batch under another's is not read.
+    pub fn is_by(&self, writer: PdnId) -> bool {
+        self.0.starts_with(&Self::tag(writer))
+    }
+
+    fn tag(writer: PdnId) -> [u8; 8] {
+        let digest = blake3::hash(writer.as_bytes());
+        let mut tag = [0; 8];
+        for (to, from) in tag.iter_mut().zip(digest.as_bytes()) {
+            *to = *from;
+        }
+        tag
     }
 }
 

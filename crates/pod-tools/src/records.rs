@@ -19,6 +19,9 @@ pub struct RecordsError(pub String);
 /// One identity's access to one pod's record store, which the host provides: over the runtime's
 /// pods service in a product build. Every record is written under the identity's own name.
 pub trait Records: Send + Sync {
+    /// The identity this view writes as.
+    fn identity(&self) -> PdnId;
+
     /// Places a record of `kind`; a mergeable-document's payload is its first operation.
     fn place(
         &self,

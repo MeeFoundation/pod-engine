@@ -56,7 +56,7 @@ async fn a_note_one_member_edits_is_read_by_the_other_from_their_graph() -> Resu
 
     let trip = alice.create("Trip", 1_000).await?;
     assert_eq!(trip.text, "");
-    let trip = alice.set_text(&trip.key, "Hello world", 2_000).await?;
+    let trip = alice.set_text(&trip.key, "", "Hello world", 2_000).await?;
     assert_eq!(
         (trip.title.as_str(), trip.text.as_str()),
         ("Trip", "Hello world")
@@ -66,7 +66,9 @@ async fn a_note_one_member_edits_is_read_by_the_other_from_their_graph() -> Resu
 
     let arrived = eventually(&bob, "Hello world").await?;
     ensure!(arrived, "Bob never read Alice's note");
-    let edited = bob.set_text(&trip.key, "Hello brave world", 3_000).await?;
+    let edited = bob
+        .set_text(&trip.key, "Hello world", "Hello brave world", 3_000)
+        .await?;
     assert_eq!(edited.text, "Hello brave world");
     // The placer stays the author, whoever edits.
     assert_eq!(edited.author, pod.owner.to_string());
@@ -77,7 +79,7 @@ async fn a_note_one_member_edits_is_read_by_the_other_from_their_graph() -> Resu
     );
 
     assert!(matches!(
-        alice.set_text("not a key", "x", 4_000).await,
+        alice.set_text("not a key", "", "x", 4_000).await,
         Err(NotesError::Unknown(_))
     ));
     Ok(())
@@ -99,6 +101,10 @@ struct Swapping {
 }
 
 impl Records for Swapping {
+    fn identity(&self) -> PdnId {
+        self.records.identity
+    }
+
     async fn place(&self, kind: RecordKind, payload: &[u8]) -> Result<RecordRef, RecordsError> {
         self.records.place(kind, payload).await
     }
@@ -135,11 +141,11 @@ async fn a_note_with_another_operation_of_the_same_number_is_written_again() -> 
     let device = Device::new(&pod, pod.owner)?;
     let alice = device.notes(&records)?;
     let trip = alice.create("Trip", 1_000).await?;
-    alice.set_text(&trip.key, "Monday", 2_000).await?;
+    alice.set_text(&trip.key, "", "Monday", 2_000).await?;
 
     let mut typing = Typing::default();
     let change = Change::between(&Text::default(), "Friday").expect("a change");
-    typing.change(&Text::default(), &change, BatchId::random);
+    typing.change(&Text::default(), &change, || BatchId::by(pod.owner));
     let instead = encode_batch(&typing.take(3_000).expect("a batch")).expect("it encodes");
     let swapping = Swapping {
         records: pod.records(pod.owner),
@@ -181,5 +187,58 @@ async fn a_key_no_note_stands_for_is_taken_out() -> Result<()> {
     assert_eq!(report.removed, 1, "{report:?}");
     let held: Vec<String> = alice.list()?.into_iter().map(|n| n.key).collect();
     assert_eq!(held, [trip.key]);
+    Ok(())
+}
+
+/// A save over a note that changed since the editor read it is refused and writes nothing; it
+/// answers the note as it reads now, and a save from that text is taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_over_a_note_that_changed_is_refused() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.notes(&records)?;
+    let trip = alice.create("Trip", 1_000).await?;
+    alice.set_text(&trip.key, "", "Hello world", 2_000).await?;
+    // Another editor's save, since the first read "Hello world".
+    alice
+        .set_text(&trip.key, "Hello world", "Hello brave world", 3_000)
+        .await?;
+
+    let refused = alice
+        .set_text(&trip.key, "Hello world", "Hello world!", 4_000)
+        .await;
+    let Err(NotesError::Changed(now)) = refused else {
+        anyhow::bail!("a stale save was taken: {refused:?}");
+    };
+    assert_eq!(now.text, "Hello brave world");
+    assert_eq!(now.edited_at, 3_000);
+
+    let saved = alice
+        .set_text(&trip.key, &now.text, "Hello brave world!", 5_000)
+        .await?;
+    assert_eq!(saved.text, "Hello brave world!");
+    Ok(())
+}
+
+/// A note longer than the graph holds is not saved whole: the editor has not seen its end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_longer_than_the_graph_holds_is_not_saved_whole() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.notes(&records)?;
+    let trip = alice.create("Trip", 1_000).await?;
+    let long = "a".repeat(notes::MAX_TEXT + 1);
+    let shown = alice.set_text(&trip.key, "", &long, 2_000).await?.text;
+    assert_eq!(shown.len(), notes::MAX_TEXT);
+
+    let refused = alice.set_text(&trip.key, &shown, "short", 3_000).await;
+    assert!(
+        matches!(refused, Err(NotesError::TooLong(len)) if len == long.len()),
+        "{refused:?}"
+    );
+    let note = notes::list(&records).await?;
+    assert_eq!(note[0].text([]).as_string().len(), long.len());
     Ok(())
 }

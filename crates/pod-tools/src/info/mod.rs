@@ -89,34 +89,14 @@ pub fn register<P: Pods>(
     types: &Types,
     pods: Arc<P>,
 ) -> Result<Arc<Newer>, GraphError> {
-    graph.register(ToolOntology {
-        kind: KIND.to_owned(),
-        version: VERSION.to_owned(),
-        types: types
-            .claims
-            .iter()
-            .map(|type_id| ToolType {
-                type_id: type_id.clone(),
-                extends: None,
-                embeddable: true,
-            })
-            .collect(),
-        relations: Vec::new(),
-    })?;
-    graph.register(ToolOntology {
-        kind: SUBJECTS_KIND.to_owned(),
-        version: VERSION.to_owned(),
-        types: graph
+    graph.register(claims_ontology(types))?;
+    graph.register(subjects_ontology(
+        graph
             .subject_types()?
             .into_iter()
-            .map(|t| ToolType {
-                type_id: t.type_id.0,
-                extends: None,
-                embeddable: false,
-            })
+            .map(|t| t.type_id.0)
             .collect(),
-        relations: Vec::new(),
-    })?;
+    ))?;
     let newer = Arc::new(Newer::default());
     graph.register_materializer(
         KIND,
@@ -128,6 +108,49 @@ pub fn register<P: Pods>(
         }),
     )?;
     Ok(newer)
+}
+
+/// What a claim's key is in the graph: its issuer, as the store recorded, and its id,
+/// `<member>/<claim id>`, so one member's claim never stands for another's.
+fn claim_key(issuer: &str, claim_id: &str) -> String {
+    format!("{issuer}/{claim_id}")
+}
+
+/// What Info registers for its claims, the host's `types`, for a host that writes its graph
+/// itself and has to register the same.
+pub fn claims_ontology(types: &Types) -> ToolOntology {
+    ontology(KIND, types.claims.clone(), true)
+}
+
+/// What Info registers for its subjects, of the graph's `subject_types`.
+pub fn subjects_ontology(subject_types: Vec<String>) -> ToolOntology {
+    ontology(SUBJECTS_KIND, subject_types, false)
+}
+
+/// The registration of one of Info's kinds. Its version names the types too, so an app that
+/// adds a type registers another version and takes the kind over.
+fn ontology(kind: &str, mut types: Vec<String>, embeddable: bool) -> ToolOntology {
+    types.sort_unstable();
+    types.dedup();
+    let mut digest = blake3::Hasher::new();
+    for type_id in &types {
+        digest.update(&type_id.len().to_be_bytes());
+        digest.update(type_id.as_bytes());
+    }
+    let digest: String = digest.finalize().to_hex().chars().take(16).collect();
+    ToolOntology {
+        kind: kind.to_owned(),
+        version: format!("{VERSION}+{digest}"),
+        types: types
+            .into_iter()
+            .map(|type_id| ToolType {
+                type_id,
+                extends: None,
+                embeddable,
+            })
+            .collect(),
+        relations: Vec::new(),
+    }
 }
 
 struct Materialization<P> {
@@ -316,11 +339,13 @@ impl<'a, R: Records> Info<'a, R> {
                 });
                 continue;
             }
-            let newer = standing
-                .get(&claim.claim_id)
-                .is_none_or(|(held, stored)| (claim.at, record) > (stored.at, *held));
-            if newer {
-                standing.insert(claim.claim_id.clone(), (record, claim));
+            // A claim is not updated: of one member's records under one id, the first stands.
+            let key = claim_key(&record.member.to_string(), &claim.claim_id);
+            let first = standing
+                .get(&key)
+                .is_none_or(|(held, stored)| (claim.at, record) < (stored.at, *held));
+            if first {
+                standing.insert(key, (record, claim));
             }
         }
         let mut report = self.write_claims(&standing, &held_claims)?;
@@ -342,7 +367,7 @@ impl<'a, R: Records> Info<'a, R> {
         let writes: Vec<KeyWrite> = standing
             .iter()
             .filter(|(key, (record, _))| held.get(*key) != Some(&Some(revision(record))))
-            .map(|(_, (record, claim))| self.claim_write(record, claim))
+            .map(|(key, (record, claim))| self.claim_write(key, record, claim))
             .collect();
         if !writes.is_empty() {
             let written = self.client.write_many(KIND, writes)?;
@@ -397,7 +422,7 @@ impl<'a, R: Records> Info<'a, R> {
             .collect())
     }
 
-    fn claim_write(&self, record: &RecordRef, claim: &ClaimRecord) -> KeyWrite {
+    fn claim_write(&self, key: &str, record: &RecordRef, claim: &ClaimRecord) -> KeyWrite {
         let subject = &claim.subject.subject_id;
         let mut node = Node::new(
             &claim.claim_id,
@@ -410,7 +435,7 @@ impl<'a, R: Records> Info<'a, R> {
         if let Some(device) = &claim.device {
             node = node.on(device);
         }
-        KeyWrite::new(&self.partition, &claim.claim_id)
+        KeyWrite::new(&self.partition, key)
             .revision(revision(record))
             .node(node)
     }
@@ -464,7 +489,7 @@ impl<'a, R: Records> Info<'a, R> {
         let shape = self.handle.shape(&TypeId::new(&claim.type_id))?;
         let value = check(&shape, &claim.value).map_err(|e| InfoError::Refused(e.to_string()))?;
         let claim_id = claim.claim_id.unwrap_or_else(short_id);
-        if self.get(&claim_id)?.is_some() {
+        if !self.get(&claim_id)?.is_empty() {
             return Err(InfoError::Refused(format!(
                 "claim already exists: {claim_id}"
             )));
@@ -503,7 +528,9 @@ impl<'a, R: Records> Info<'a, R> {
             .deliver(&[event(CHANGED, &self.partition)])
             .await?;
         delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
-        self.get(&claim_id)?.ok_or_else(|| {
+        let key = claim_key(&self.records.identity().to_string(), &claim_id);
+        let made = self.handle.named(&self.partition, KIND, &key, &claim_id)?;
+        made.map(Claim::from).ok_or_else(|| {
             InfoError::Graph(GraphError::Unavailable(format!(
                 "claim {claim_id} was written and could not be read back"
             )))
@@ -573,16 +600,27 @@ impl<'a, R: Records> Info<'a, R> {
         Ok(found.into_iter().map(Claim::from).collect())
     }
 
-    /// The claim `claim_id`, where the pod holds it.
+    /// The claims the pod holds under `claim_id`, one for each member that issued one: an id
+    /// names a claim only together with its issuer.
     ///
     /// # Errors
     ///
     /// Where the graph cannot be read.
-    pub fn get(&self, claim_id: &str) -> Result<Option<Claim>, GraphError> {
-        Ok(self
-            .handle
-            .named(&self.partition, KIND, claim_id, claim_id)?
-            .map(Claim::from))
+    pub fn get(&self, claim_id: &str) -> Result<Vec<Claim>, GraphError> {
+        let mut keys: Vec<String> = self
+            .client
+            .keys(KIND, &self.partition)?
+            .into_iter()
+            .map(|k| k.key)
+            .filter(|key| key.split_once('/').is_some_and(|(_, id)| id == claim_id))
+            .collect();
+        keys.sort_unstable();
+        let mut found = Vec::new();
+        for key in keys {
+            let held = self.handle.named(&self.partition, KIND, &key, claim_id)?;
+            found.extend(held.map(Claim::from));
+        }
+        Ok(found)
     }
 
     /// Everyone and everything claims are about, by name.

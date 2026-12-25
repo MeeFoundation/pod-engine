@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{ensure, Result};
 use common::{Interrupted, PodRecords, TwoMembers};
 use graph_query_engine::materialize::KeyWrite;
-use graph_query_engine::{EntityQuery, Graph, Ontology};
+use graph_query_engine::{EntityQuery, Graph, GraphError, Ontology};
 use pod_tools::info::{
     self, ClaimRecord, Form, Info, InfoError, Input, NewClaim, SubjectRecord, Types, FORMAT,
 };
@@ -64,6 +64,24 @@ fn medication(brand: &str) -> Value {
     }]})
 }
 
+/// A claim record as another app's Info would place it, under an id it chose.
+fn stored(claim_id: &str, brand: &str, at: u64) -> Result<Vec<u8>> {
+    let stored = ClaimRecord {
+        format: FORMAT.to_owned(),
+        claim_id: claim_id.to_owned(),
+        subject: SubjectRecord {
+            subject_id: "ginger".to_owned(),
+            display_name: "Ginger".to_owned(),
+            type_id: SUBJECT.to_owned(),
+        },
+        type_id: MEDICATION.to_owned(),
+        value: medication(brand),
+        at,
+        device: None,
+    };
+    Ok(stored.encode()?)
+}
+
 fn claim(subject: info::Subject, brand: &str, at: u64) -> NewClaim {
     NewClaim {
         claim_id: None,
@@ -94,7 +112,7 @@ async fn a_claim_one_member_makes_is_read_by_the_other() -> Result<()> {
 
     let arrived = eventually(|| async {
         bob.catch_up().await?;
-        Ok(bob.get(&made.claim_id)?.is_some())
+        Ok(!bob.get(&made.claim_id)?.is_empty())
     })
     .await?;
     ensure!(arrived, "Bob never read Alice's claim");
@@ -269,7 +287,7 @@ async fn a_claim_over_the_bound_is_left_out_of_the_graph() -> Result<()> {
     let report = alice.catch_up().await?;
     assert_eq!(report.left_out.len(), 1, "{report:?}");
     assert_eq!(alice.find(None, None)?.len(), 1);
-    assert!(alice.get("big")?.is_none());
+    assert_eq!(alice.get("big")?, []);
     Ok(())
 }
 
@@ -333,8 +351,8 @@ async fn a_subject_of_no_subject_type_takes_the_default() -> Result<()> {
     records.place(RecordKind::Claim, &stored.encode()?).await?;
     let alice = device.info(&records)?;
     alice.catch_up().await?;
-    let found = alice.get("c1")?.expect("the claim is held");
-    assert_eq!(found.subject.type_id, SUBJECT);
+    let found = alice.get("c1")?;
+    assert_eq!(found[0].subject.type_id, SUBJECT);
     Ok(())
 }
 
@@ -365,32 +383,80 @@ async fn keys_no_claim_record_stands_for_are_taken_out() -> Result<()> {
     Ok(())
 }
 
-/// Of two records under one claim id, the one with the later time stands, whichever was placed
-/// first.
+/// Of the records one member places under one claim id, the one with the earliest time stands,
+/// whichever was placed first: a claim is not updated.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_later_record_of_one_claim_id_stands() -> Result<()> {
+async fn the_first_record_of_one_claim_id_stands() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let records = pod.records(pod.owner);
     let device = Device::new(&pod, pod.owner)?;
-    for (brand, at) in [("Amoxil", 2), ("Clavamox", 1)] {
-        let stored = ClaimRecord {
-            format: FORMAT.to_owned(),
-            claim_id: "c1".to_owned(),
-            subject: SubjectRecord {
-                subject_id: "ginger".to_owned(),
-                display_name: "Ginger".to_owned(),
-                type_id: SUBJECT.to_owned(),
-            },
-            type_id: MEDICATION.to_owned(),
-            value: medication(brand),
-            at,
-            device: None,
-        };
-        records.place(RecordKind::Claim, &stored.encode()?).await?;
+    for (brand, at) in [("Amoxil", 2), ("Clavamox", 1), ("Synulox", 3)] {
+        records
+            .place(RecordKind::Claim, &stored("c1", brand, at)?)
+            .await?;
     }
     let alice = device.info(&records)?;
     alice.catch_up().await?;
-    let found = alice.get("c1")?.expect("the claim is held");
-    assert_eq!(found.value, medication("Amoxil"));
+    let found = alice.get("c1")?;
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].value, medication("Clavamox"));
+    Ok(())
+}
+
+/// A claim another member places under the same id stands beside the first member's and takes
+/// nothing from it, whatever its time.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_members_claim_under_the_same_id_displaces_nothing() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
+    let device = Device::new(&pod, pod.owner)?;
+    alices_records
+        .place(RecordKind::Claim, &stored("c1", "Clavamox", 2)?)
+        .await?;
+    for at in [1, 3] {
+        bobs_records
+            .place(RecordKind::Claim, &stored("c1", "Amoxil", at)?)
+            .await?;
+    }
+    let alice = device.info(&alices_records)?;
+    let arrived = eventually(|| async {
+        alice.catch_up().await?;
+        Ok(alice.get("c1")?.len() == 2)
+    })
+    .await?;
+    ensure!(arrived, "both members' claims never stood");
+    let held: Vec<(String, Value)> = alice
+        .get("c1")?
+        .into_iter()
+        .map(|c| (c.issued_by, c.value))
+        .collect();
+    assert!(held.contains(&(pod.owner.to_string(), medication("Clavamox"))));
+    assert!(held.contains(&(pod.member.to_string(), medication("Amoxil"))));
+    Ok(())
+}
+
+/// An app that names other types for Info registers another version of it, so the host sees
+/// one it can take over.
+#[tokio::test(flavor = "multi_thread")]
+async fn other_types_register_another_version_of_info() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let device = Device::new(&pod, pod.owner)?;
+    let mut fewer = device.types.clone();
+    fewer.claims.pop();
+    let refused = info::register(&device.graph, &fewer, pod.pods(pod.owner));
+    let Err(GraphError::Registered { kind, version }) = refused else {
+        anyhow::bail!("another type list registered over the first");
+    };
+    device.graph.clear_and_unregister(&kind)?;
+    info::register(&device.graph, &fewer, pod.pods(pod.owner))?;
+    let now: Vec<String> = device
+        .graph
+        .ontologies()
+        .into_iter()
+        .filter(|o| o.kind == info::KIND)
+        .map(|o| o.version)
+        .collect();
+    assert_eq!(now.len(), 1);
+    assert_ne!(now, [version]);
     Ok(())
 }

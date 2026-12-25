@@ -222,7 +222,10 @@ async fn a_catch_up_writes_only_the_messages_that_are_new() -> Result<()> {
     let cleaned = alice.catch_up().await?;
     assert_eq!(cleaned.removed, 1, "{cleaned:?}");
     assert_eq!(texts(&alice.window(10, 0)?).len(), 6);
-    assert!(alice.get(&chat_key, &message.id.to_string())?.is_some());
+    let author = pod.owner.to_string();
+    assert!(alice
+        .get(&chat_key, &author, &message.id.to_string())?
+        .is_some());
     Ok(())
 }
 
@@ -309,5 +312,41 @@ async fn a_message_sent_during_a_catch_up_stays_in_the_window() -> Result<()> {
     ensure!(interrupted.happened(), "nothing was sent during the read");
     assert_eq!(report.removed, 0);
     assert_eq!(texts(&catching_up.window(10, 0)?), ["m1", "m2"]);
+    Ok(())
+}
+
+/// A message another member writes under the id of one of Alice's stands beside hers and takes
+/// nothing from it.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_members_message_under_the_same_id_displaces_nothing() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.chat(&alices_records)?;
+    let sent = alice.send("vet on Friday", None, 1_000).await?;
+    let copy = encode_message(&Posted {
+        id: MessageId(std::array::from_fn(|i| {
+            u8::from_str_radix(&sent.id[2 * i..2 * i + 2], 16).expect("a hex id")
+        })),
+        at: 500,
+        reply_to: None,
+        text: "vet cancelled".to_owned(),
+    })
+    .expect("it encodes");
+    let arrived = eventually(|| async { Ok(!bobs_records.list().await?.is_empty()) }).await?;
+    ensure!(arrived, "Bob never read Alice's chat");
+    let records = bobs_records.list().await?;
+    bobs_records.append(&records[0], &copy).await?;
+
+    let both = eventually(|| async {
+        alice.catch_up().await?;
+        Ok(alice.window(10, 0)?.total == 2)
+    })
+    .await?;
+    ensure!(both, "Bob's message never reached Alice beside hers");
+    let kept = alice
+        .get(&sent.chat, &sent.author, &sent.id)?
+        .expect("Alice's message is held");
+    assert_eq!(kept.text, "vet on Friday");
     Ok(())
 }

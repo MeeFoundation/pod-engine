@@ -49,9 +49,19 @@ impl Note {
         self.record.member
     }
 
-    /// The note from its document.
+    /// The note from its document. A batch under an id its writer cannot have chosen is
+    /// malformed, so no member takes another's batch out by reusing its id.
     pub fn from_document(document: Document<Header, Batch>) -> Self {
-        let batches: Vec<Batch> = document.ops.into_iter().map(|(_, batch)| batch).collect();
+        let written = document.ops.len();
+        let batches: Vec<Batch> = document
+            .ops
+            .into_iter()
+            .filter(|(writer, batch)| batch.id.is_by(*writer))
+            .map(|(_, batch)| batch)
+            .collect();
+        let malformed = document
+            .malformed
+            .saturating_add(written.saturating_sub(batches.len()));
         let edited_at = batches
             .iter()
             .map(|b| b.at)
@@ -62,7 +72,7 @@ impl Note {
             created_at: document.header.at,
             edited_at,
             batches,
-            malformed: document.malformed,
+            malformed,
         }
     }
 
@@ -80,6 +90,8 @@ pub enum NoteError {
     NotATitle,
     #[error("not a batch of edits: no step, an empty text or span, or more than a count holds")]
     NotABatch,
+    #[error("a batch under an id this identity did not choose")]
+    NotYourBatch,
     #[error("an edit of {0} bytes is over the {MAX_ENTRY_PAYLOAD} one write takes")]
     TooLarge(usize),
     #[error(transparent)]
@@ -104,12 +116,16 @@ pub async fn create(records: &impl Records, title: &str, at: u64) -> Result<Reco
 ///
 /// # Errors
 ///
-/// A batch that does not encode or is over [`MAX_ENTRY_PAYLOAD`], or the record store failing.
+/// A batch that does not encode, is over [`MAX_ENTRY_PAYLOAD`] or has an id that is not the
+/// writer's ([`BatchId::by`]), or the record store failing.
 pub async fn write(
     records: &impl Records,
     note: &RecordRef,
     batch: &Batch,
 ) -> Result<(), NoteError> {
+    if !batch.id.is_by(records.identity()) {
+        return Err(NoteError::NotYourBatch);
+    }
     let payload = encode_batch(batch).ok_or(NoteError::NotABatch)?;
     if payload.len() > MAX_ENTRY_PAYLOAD {
         return Err(NoteError::TooLarge(payload.len()));
@@ -240,6 +256,14 @@ impl From<NodeView> for NoteView {
 pub enum NotesError {
     #[error("no note is held under '{0}'")]
     Unknown(String),
+    /// The note no longer reads what the editor started from; nothing was written. Holds the note
+    /// as it reads now, for the host to merge, write over or keep both.
+    #[error("the note changed since it was read")]
+    Changed(Box<NoteView>),
+    #[error(
+        "a note of {0} bytes is over the {MAX_TEXT} the graph holds, so it is not saved whole"
+    )]
+    TooLong(usize),
     #[error(transparent)]
     Note(#[from] NoteError),
     #[error(transparent)]
@@ -388,14 +412,23 @@ impl<'a, R: Records> Notes<'a, R> {
         self.read_back(&key_of(&record)).await
     }
 
-    /// Makes the note under `key` read `text`: the change from the note as its records fold now
-    /// written as one batch, stamped `at`; then read back from the graph.
+    /// Makes the note under `key` read `text`, where it still reads `seen`, the text the editor
+    /// started from: the difference written as one batch, stamped `at`; then read back from the
+    /// graph.
     ///
     /// # Errors
     ///
-    /// A key that names no note the pod holds, a batch that is not written, or the record store
-    /// or the graph failing.
-    pub async fn set_text(&self, key: &str, text: &str, at: u64) -> Result<NoteView, NotesError> {
+    /// [`NotesError::Changed`] where the note no longer reads `seen`, [`NotesError::TooLong`]
+    /// where it is longer than the graph holds, so no editor has seen all of it; a key that names
+    /// no note the pod holds, a batch that is not written, or the record store or the graph
+    /// failing.
+    pub async fn set_text(
+        &self,
+        key: &str,
+        seen: &str,
+        text: &str,
+        at: u64,
+    ) -> Result<NoteView, NotesError> {
         let unknown = || NotesError::Unknown(key.to_owned());
         let record = record_of(key, RecordKind::MergeableDocument).ok_or_else(unknown)?;
         let operations = DataAccess::new(self.records).read_document(&record).await?;
@@ -403,9 +436,18 @@ impl<'a, R: Records> Notes<'a, R> {
             .map(Note::from_document)
             .ok_or_else(unknown)?;
         let shown = note.text([]);
+        let current = shown.as_string();
+        if current.len() > MAX_TEXT {
+            return Err(NotesError::TooLong(current.len()));
+        }
+        if current != seen && current != text {
+            let current = self.read_back(key).await?;
+            return Err(NotesError::Changed(Box::new(current)));
+        }
         if let Some(change) = Change::between(&shown, text) {
             let mut typing = Typing::default();
-            typing.change(&shown, &change, BatchId::random);
+            let writer = self.records.identity();
+            typing.change(&shown, &change, || BatchId::by(writer));
             if let Some(batch) = typing.take(at) {
                 write(self.records, &record, &batch).await?;
             }

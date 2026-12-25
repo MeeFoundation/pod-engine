@@ -41,7 +41,7 @@ async fn two_members_editing_one_note_read_the_same_text() -> Result<()> {
             after: NoteRef::Start,
             runs: vec![("Hello world".to_owned(), Style::PLAIN)],
         },
-        notes::BatchId::random,
+        || notes::BatchId::by(pod.owner),
     );
     notes::write(&alice, &note, &typing.take(1_001).unwrap()).await?;
 
@@ -56,7 +56,9 @@ async fn two_members_editing_one_note_read_the_same_text() -> Result<()> {
         .collect();
 
     let mut alices = Typing::default();
-    alices.change(&shown, &Change::Restyle(world), notes::BatchId::random);
+    alices.change(&shown, &Change::Restyle(world), || {
+        notes::BatchId::by(pod.owner)
+    });
     let mut bobs = Typing::default();
     bobs.change(
         &shown,
@@ -65,7 +67,7 @@ async fn two_members_editing_one_note_read_the_same_text() -> Result<()> {
             after: after(&shown, 5),
             runs: vec![("brave ".to_owned(), Style::PLAIN)],
         },
-        notes::BatchId::random,
+        || notes::BatchId::by(pod.member),
     );
     notes::write(&alice, &note, &alices.take(2_000).unwrap()).await?;
     notes::write(&bob, &note, &bobs.take(2_000).unwrap()).await?;
@@ -146,11 +148,54 @@ async fn a_batch_over_one_write_is_refused() -> Result<()> {
             after: NoteRef::Start,
             runs: vec![("x".repeat(pod_tools::MAX_ENTRY_PAYLOAD), Style::PLAIN)],
         },
-        notes::BatchId::random,
+        || notes::BatchId::by(pod.owner),
     );
     assert!(typing.is_due());
     let refused = notes::write(&alice, &note, &typing.take(2).unwrap()).await;
     assert!(matches!(refused, Err(notes::NoteError::TooLarge(_))));
     assert_eq!(alice.operations(&note).await?.len(), 1);
+    Ok(())
+}
+
+/// A batch another member writes under the id of one of Alice's is not read, so it takes
+/// nothing of hers out; and a writer is refused an id that is not its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_under_another_members_id_is_not_read() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let (alice, bob) = (pod.records(pod.owner), pod.records(pod.member));
+    let note = notes::create(&alice, "Trip", 1_000).await?;
+    let typed = |text: &str, writer| {
+        let mut typing = Typing::default();
+        typing.change(
+            &Text::default(),
+            &Change::Replace {
+                deleted: Vec::new(),
+                after: NoteRef::Start,
+                runs: vec![(text.to_owned(), Style::PLAIN)],
+            },
+            || notes::BatchId::by(writer),
+        );
+        typing.take(2_000).expect("a batch")
+    };
+    let alices = typed("Hello", pod.owner);
+    notes::write(&alice, &note, &alices).await?;
+    let forged = notes::Batch {
+        id: alices.id,
+        ..typed("Bye", pod.member)
+    };
+    let refused = notes::write(&bob, &note, &forged).await;
+    assert_eq!(refused, Err(notes::NoteError::NotYourBatch));
+    let bytes = notes::encode_batch(&forged).expect("it encodes");
+    let arrived = eventually(|| async { Ok(notes::list(&bob).await?.len() == 1) }).await?;
+    ensure!(arrived, "Bob never read the note");
+    bob.append(&note, &bytes).await?;
+
+    let read = eventually(|| async {
+        Ok(notes::list(&alice).await?.first().map(|n| n.malformed) == Some(1))
+    })
+    .await?;
+    ensure!(read, "Alice never read Bob's operation");
+    let listed = notes::list(&alice).await?;
+    assert_eq!(listed[0].text([]).as_string(), "Hello");
     Ok(())
 }
