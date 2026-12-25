@@ -1811,6 +1811,7 @@ dependencies = [
  "serde",
  "serde_json",
  "time",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -3979,6 +3980,25 @@ dependencies = [
  "quick-xml",
  "serde",
  "time",
+]
+
+[[package]]
+name = "pod-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "graph-query-engine",
+ "pdn-node",
+ "pdn-types",
+ "rand",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "test-utils",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
 ]
 
 [[package]]

@@ -1,0 +1,30 @@
+[package]
+name = "pod-tools"
+version = "0.1.0"
+edition = "2021"
+description = "Pod-tools: notes over mergeable-documents, and Info's claims over the graph query engine"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+# A note's revision: a digest of what was read of it.
+blake3 = "1.8"
+graph-query-engine = { path = "../graph-query-engine" }
+pdn-types = { path = "../pdn-types" }
+# Batch ids: 16 random bytes each.
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+
+[dev-dependencies]
+anyhow = "1"
+# The tests' record store is a real pod's, through the runtime.
+pdn-node = { path = "../pdn-node" }
+tempfile = "3"
+test-utils = { path = "../test-utils" }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

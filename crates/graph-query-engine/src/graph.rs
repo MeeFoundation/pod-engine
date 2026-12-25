@@ -49,6 +49,11 @@ pub struct Graph {
     dir: Arc<Directory>,
     known_types: HashSet<String>,
     bulk_threshold: usize,
+    /// The partitions each client is granted, for as long as the graph is open.
+    pub(crate) grants: RwLock<HashMap<String, Vec<String>>>,
+    pub(crate) materializers: RwLock<BTreeMap<String, crate::client::Registered>>,
+    /// One run at a time of each client's materialization in each partition.
+    pub(crate) runs: crate::client::Runs,
     clients: RwLock<BTreeMap<String, ToolOntology>>,
     cache: Mutex<Cache>,
     faults: Faults,
@@ -210,18 +215,16 @@ struct Prepared {
 
 impl Prepared {
     /// The key as written. A key holding less than its write is never `unchanged`: it is kept with
-    /// a fingerprint no write has, so the same write runs again and lands what now fits.
+    /// a fingerprint no write has, so the same write runs again and lands what now fits, and with no
+    /// revision, so a client comparing revisions writes it again.
     fn target<'a>(&'a self, kind: &'a str, whole: bool) -> db::BulkKey<'a> {
+        let whole = whole && !self.partial;
         db::BulkKey {
             partition: &self.partition,
             kind,
             record_key: &self.key,
-            rows: &self.rows,
-            fingerprint: if whole && !self.partial {
-                &self.fingerprint
-            } else {
-                ""
-            },
+            revision: self.rows.revision.as_deref().filter(|_| whole),
+            fingerprint: if whole { &self.fingerprint } else { "" },
         }
     }
 }
@@ -337,6 +340,9 @@ impl Graph {
                 .collect(),
             bulk_threshold: BULK_THRESHOLD,
             clients: RwLock::new(clients),
+            grants: RwLock::default(),
+            materializers: RwLock::default(),
+            runs: Mutex::default(),
             cache: Mutex::new(Cache::default()),
             faults,
             gate: RwLock::new(()),
@@ -418,22 +424,26 @@ impl Graph {
 
     // ------------------------------------------------------------ clients
 
-    /// Register a client, kept with the graph. Registering a kind again replaces its ontology and
-    /// keeps its zones: whether the new ontology still fits the data the kind holds, and moving
-    /// that data to it, is the client's.
+    /// Register a client, kept with the graph. Registering a kind again with the version and
+    /// ontology it holds changes nothing; any other registration of it is refused.
     pub fn register(&self, ontology: ToolOntology) -> GraphResult<()> {
         if ontology.kind.is_empty() {
             return Err(GraphError::InvalidName(ontology.kind));
         }
         let _writing = self.gate.write().unwrap_or_else(PoisonError::into_inner);
-        if self
+        if let Some(held) = self
             .clients
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&ontology.kind)
-            == Some(&ontology)
         {
-            return Ok(());
+            if held == &ontology {
+                return Ok(());
+            }
+            return Err(GraphError::Registered {
+                kind: ontology.kind,
+                version: held.version.clone(),
+            });
         }
         let conn = self.conn()?;
         db::in_transaction(&conn, |conn| write_client(conn, &ontology)).map_err(unavailable)?;
@@ -452,32 +462,53 @@ impl Graph {
     }
 
     /// Take out everything a client wrote, in every partition, and unregister it, in one
-    /// transaction; a kind already unregistered has what it left taken out. What other clients
-    /// wrote stays, a relation or a claim of theirs that led into its zones included.
+    /// transaction: `kind` and the kinds registered under it (`kind:…`). A kind already
+    /// unregistered has what it left taken out. What other clients wrote stays, a relation or a
+    /// claim of theirs that led into its zones included.
     pub fn clear_and_unregister(&self, kind: &str) -> GraphResult<()> {
         self.unregistering(kind, true)
     }
 
     fn unregistering(&self, kind: &str, clear: bool) -> GraphResult<()> {
         let (_writing, conn) = self.begin_write()?;
+        let mut kinds = vec![kind.to_owned()];
+        if clear {
+            let under = format!("{kind}:");
+            kinds.extend(
+                self.clients
+                    .read()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .keys()
+                    .filter(|k| k.starts_with(&under))
+                    .cloned(),
+            );
+        }
         db::in_transaction(&conn, |conn| {
-            if clear {
-                for (zone, _) in db::zones_of(conn, kind)? {
-                    db::clear_zone(conn, &zone)?;
+            for kind in &kinds {
+                if clear {
+                    for (zone, _) in db::zones_of(conn, kind)? {
+                        db::clear_zone(conn, &zone)?;
+                    }
                 }
+                db::run(
+                    conn,
+                    "MATCH (c:Client) WHERE c.kind = $kind DELETE c;",
+                    vec![("kind", db::s(kind))],
+                )?;
             }
-            db::run(
-                conn,
-                "MATCH (c:Client) WHERE c.kind = $kind DELETE c;",
-                vec![("kind", db::s(kind))],
-            )?;
             Ok(())
         })
         .map_err(unavailable)?;
-        self.clients
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(kind);
+        for kind in &kinds {
+            self.clients
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(kind);
+            self.materializers
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(kind);
+        }
         Ok(())
     }
 
@@ -519,7 +550,11 @@ impl Graph {
 
     /// Read under the write gate only: a write that read it before could run after a
     /// `clear_and_unregister` and leave the client's data behind.
-    fn client(&self, _writing: &RwLockWriteGuard<'_, ()>, kind: &str) -> GraphResult<ToolOntology> {
+    fn registration(
+        &self,
+        _writing: &RwLockWriteGuard<'_, ()>,
+        kind: &str,
+    ) -> GraphResult<ToolOntology> {
         self.clients
             .read()
             .unwrap_or_else(PoisonError::into_inner)
@@ -538,7 +573,7 @@ impl Graph {
     /// Take a key out of `kind`'s zone of `partition`.
     pub fn remove(&self, kind: &str, partition: &str, key: &str) -> GraphResult<Report> {
         let (writing, conn) = self.begin_write()?;
-        self.client(&writing, kind)?;
+        self.registration(&writing, kind)?;
         let zone = db::zone(partition, kind);
         let held = db::held_keys(&conn, std::slice::from_ref(&zone)).map_err(unavailable)?;
         if !held.contains_key(&(zone, key.to_owned())) {
@@ -573,7 +608,7 @@ impl Graph {
     #[allow(clippy::too_many_lines)] // one write: its keys compared with the graph, then in bulk or one at a time
     pub fn write_many(&self, kind: &str, writes: Vec<KeyWrite>) -> GraphResult<Report> {
         let (writing, conn) = self.begin_write()?;
-        let ontology = self.client(&writing, kind)?;
+        let ontology = self.registration(&writing, kind)?;
         let client = fingerprint(
             serde_json::to_string(&ontology)
                 .map_err(|e| unavailable(e.to_string()))?
@@ -910,7 +945,7 @@ impl Graph {
         }
         Handle {
             graph: Arc::clone(self),
-            partitions: out,
+            reach: Reach::Fixed(out),
         }
     }
 
@@ -979,8 +1014,8 @@ impl Graph {
     }
 }
 
-/// A reader's way into the graph: the partitions it was made for, every client's zone in them,
-/// the shared registry, and nothing else. It takes no writes, and does not lead to the graph:
+/// A reader's way into the graph: the partitions it was made for, or those a client is granted
+/// when each query runs; every client's zone in them, the shared registry, and nothing else. It takes no writes, and does not lead to the graph:
 ///
 /// ```compile_fail
 /// fn widen(handle: &graph_query_engine::Handle) {
@@ -990,36 +1025,96 @@ impl Graph {
 #[derive(Clone)]
 pub struct Handle {
     graph: Arc<Graph>,
-    partitions: Vec<String>,
+    reach: Reach,
+}
+
+/// Which partitions a handle reads.
+#[derive(Clone)]
+enum Reach {
+    /// Those the application made it for.
+    Fixed(Vec<String>),
+    /// Those `client` is granted, narrowed to `narrowed` where given.
+    Granted {
+        client: String,
+        narrowed: Option<Vec<String>>,
+    },
 }
 
 impl Handle {
-    pub fn partitions(&self) -> &[String] {
-        &self.partitions
+    pub(crate) fn granted(
+        graph: Arc<Graph>,
+        client: String,
+        narrowed: Option<Vec<String>>,
+    ) -> Self {
+        Self {
+            graph,
+            reach: Reach::Granted { client, narrowed },
+        }
     }
 
-    fn scope<'a>(&'a self, find: &Find<'a>) -> Scope<'a> {
+    /// The partitions a query reads now.
+    ///
+    /// # Errors
+    ///
+    /// Where a partition the handle was made for is no longer granted.
+    pub fn partitions(&self) -> GraphResult<Vec<String>> {
+        match &self.reach {
+            Reach::Fixed(partitions) => Ok(partitions.clone()),
+            Reach::Granted { client, narrowed } => {
+                let granted = self.graph.granted(client);
+                let Some(narrowed) = narrowed else {
+                    return Ok(granted);
+                };
+                match narrowed.iter().find(|p| !granted.contains(p)) {
+                    Some(partition) => Err(GraphError::NotGranted {
+                        client: client.clone(),
+                        partition: partition.clone(),
+                    }),
+                    None => Ok(narrowed.clone()),
+                }
+            }
+        }
+    }
+
+    /// The partitions a query naming `partition` reads: a client's handle refuses one outside
+    /// them, where a handle of the application reads nothing of it.
+    fn naming(&self, partition: &str) -> GraphResult<Vec<String>> {
+        let partitions = self.partitions()?;
+        match &self.reach {
+            Reach::Granted { client, .. } if !partitions.iter().any(|p| p == partition) => {
+                Err(GraphError::NotGranted {
+                    client: client.clone(),
+                    partition: partition.to_owned(),
+                })
+            }
+            _ => Ok(partitions),
+        }
+    }
+
+    fn scope<'a>(partitions: &'a [String], find: &Find<'a>) -> Scope<'a> {
         Scope {
             query: find.query,
             subjects: find.subjects,
             kind: find.kind,
             limit: find.query.map(crate::EntityQuery::limit_value),
-            ..Scope::new(&self.partitions)
+            ..Scope::new(partitions)
         }
     }
 
     /// The nodes in scope that `find` narrows to, oldest first by time and then by partition, kind,
     /// key and name; at most the query's limit where a query is given.
     pub fn find(&self, find: &Find<'_>) -> GraphResult<Vec<NodeView>> {
-        let scope = self.scope(find);
+        let partitions = self.partitions()?;
+        let scope = Self::scope(&partitions, find);
         self.graph.read(|conn| db::select(conn, &scope))
     }
 
     /// How many nodes in scope `find` narrows to, reading no value.
     pub fn count(&self, find: &Find<'_>) -> GraphResult<usize> {
+        let partitions = self.partitions()?;
         let scope = Scope {
             limit: None,
-            ..self.scope(find)
+            ..Self::scope(&partitions, find)
         };
         self.graph.read(|conn| db::count(conn, &scope))
     }
@@ -1031,11 +1126,12 @@ impl Handle {
         kind: &str,
         node_id: &str,
     ) -> GraphResult<Option<NodeView>> {
+        let partitions = self.naming(partition)?;
         let scope = Scope {
             partition: Some(partition),
             kind: Some(kind),
             node_id: Some(node_id),
-            ..Scope::new(&self.partitions)
+            ..Scope::new(&partitions)
         };
         Ok(self
             .graph
@@ -1054,12 +1150,13 @@ impl Handle {
         key: &str,
         name: &str,
     ) -> GraphResult<Option<NodeView>> {
+        let partitions = self.naming(partition)?;
         let node_keys = [db::node_key(partition, kind, key, name)];
         let scope = Scope {
             partition: Some(partition),
             kind: Some(kind),
             node_keys: Some(&node_keys),
-            ..Scope::new(&self.partitions)
+            ..Scope::new(&partitions)
         };
         Ok(self
             .graph
@@ -1071,7 +1168,8 @@ impl Handle {
     /// The nodes the claims in scope are about, each with its partition and how many claims in
     /// scope are about it. A subject not written yet is none.
     pub fn subjects(&self) -> GraphResult<Vec<SubjectView>> {
-        self.graph.read(|conn| db::subjects(conn, &self.partitions))
+        let partitions = self.partitions()?;
+        self.graph.read(|conn| db::subjects(conn, &partitions))
     }
 
     /// The nodes in scope that the node `node_id` of `kind`'s zone of `partition` leads to by its
@@ -1084,11 +1182,12 @@ impl Handle {
         relation: &str,
         direction: Direction,
     ) -> GraphResult<Vec<NodeView>> {
+        let partitions = self.naming(partition)?;
         self.graph.read(|conn| {
             let keys = db::related_keys(
                 conn,
                 &mut self.graph.cache(),
-                &self.partitions,
+                &partitions,
                 partition,
                 kind,
                 node_id,
@@ -1102,7 +1201,7 @@ impl Handle {
                 conn,
                 &Scope {
                     node_keys: Some(&keys),
-                    ..Scope::new(&self.partitions)
+                    ..Scope::new(&partitions)
                 },
             )
         })
@@ -1110,16 +1209,17 @@ impl Handle {
 
     /// The types of the nodes in scope, each with how many each partition holds.
     pub fn present_types(&self) -> GraphResult<Vec<PresentType>> {
-        self.graph
-            .read(|conn| db::present_types(conn, &self.partitions))
+        let partitions = self.partitions()?;
+        self.graph.read(|conn| db::present_types(conn, &partitions))
     }
 
     /// One page of the nodes in scope, in order, and how many there are in all.
     pub fn page(&self, request: &PageRequest) -> GraphResult<Page> {
+        let partitions = self.partitions()?;
         let base = Scope {
             kind: request.kind.as_deref(),
             type_id: request.type_id.as_ref(),
-            ..Scope::new(&self.partitions)
+            ..Scope::new(&partitions)
         };
         let window = Scope {
             kind: base.kind,
@@ -1127,7 +1227,7 @@ impl Handle {
             newest_first: request.newest_first,
             offset: request.offset,
             limit: Some(request.limit),
-            ..Scope::new(&self.partitions)
+            ..Scope::new(&partitions)
         };
         self.graph.read(|conn| {
             Ok(Page {

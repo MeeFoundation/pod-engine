@@ -1,0 +1,116 @@
+{
+ "source": "pod-tools tests: a host's types for chat and notes, on top of the graph query engine's fixture registry",
+ "types": [
+  {
+   "type_id": "tools:text:v1",
+   "name": "text",
+   "canonical_name": "tools:text",
+   "description": "Text as a person wrote it.",
+   "kind": "scalar",
+   "primitive_representation": "string"
+  },
+  {
+   "type_id": "tools:title:v1",
+   "name": "title",
+   "canonical_name": "tools:title",
+   "description": "A short name.",
+   "kind": "scalar",
+   "primitive_representation": "string"
+  },
+  {
+   "type_id": "tools:message-id:v1",
+   "name": "message-id",
+   "canonical_name": "tools:message-id",
+   "description": "A message's id.",
+   "kind": "scalar",
+   "primitive_representation": "string"
+  },
+  {
+   "type_id": "app:Message:v1",
+   "name": "Message",
+   "canonical_name": "tools:Message",
+   "description": "One message of a chat.",
+   "kind": "entity",
+   "primitive_representation": null
+  },
+  {
+   "type_id": "app:Note:v1",
+   "name": "Note",
+   "canonical_name": "tools:Note",
+   "description": "A text the pod's members edit together.",
+   "kind": "entity",
+   "primitive_representation": null
+  }
+ ],
+ "fields": [
+  {
+   "field_id": "tools:Message:v1.content",
+   "member_key": "content",
+   "display_name": "content",
+   "required": true,
+   "cardinality": "one",
+   "ordinal": 0
+  },
+  {
+   "field_id": "tools:Message:v1.reply_to",
+   "member_key": "reply_to",
+   "display_name": "in reply to",
+   "required": false,
+   "cardinality": "one",
+   "ordinal": 1
+  },
+  {
+   "field_id": "tools:Note:v1.title",
+   "member_key": "title",
+   "display_name": "title",
+   "required": false,
+   "cardinality": "one",
+   "ordinal": 0
+  },
+  {
+   "field_id": "tools:Note:v1.content",
+   "member_key": "content",
+   "display_name": "content",
+   "required": true,
+   "cardinality": "one",
+   "ordinal": 1
+  }
+ ],
+ "type_has_field": [
+  [
+   "app:Message:v1",
+   "tools:Message:v1.content"
+  ],
+  [
+   "app:Message:v1",
+   "tools:Message:v1.reply_to"
+  ],
+  [
+   "app:Note:v1",
+   "tools:Note:v1.title"
+  ],
+  [
+   "app:Note:v1",
+   "tools:Note:v1.content"
+  ]
+ ],
+ "field_value_type": [
+  [
+   "tools:Message:v1.content",
+   "tools:text:v1"
+  ],
+  [
+   "tools:Message:v1.reply_to",
+   "tools:message-id:v1"
+  ],
+  [
+   "tools:Note:v1.title",
+   "tools:title:v1"
+  ],
+  [
+   "tools:Note:v1.content",
+   "tools:text:v1"
+  ]
+ ],
+ "extends": []
+}
