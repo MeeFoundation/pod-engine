@@ -36,9 +36,6 @@ pub const CHANGED: &str = "chat-changed";
 /// The longest text of a message the graph holds, in bytes.
 pub const MAX_TEXT: usize = 65_536;
 
-/// The revision of every message's key: a message, once in its document, never changes.
-const REVISION: &str = "1";
-
 /// A message's key in the graph: its chat document's key ([`key_of`]), its writer and its id,
 /// `<member>/<record>/<writer>/<message>`, so one member's message never stands for another's.
 fn message_key(chat: &str, writer: &str, id: &str) -> String {
@@ -106,6 +103,14 @@ pub enum ChatError {
     Blank,
     #[error("a message of {0} bytes is over the {MAX_TEXT} a message's text takes")]
     TooLarge(usize),
+    /// Written, and the graph does not show it yet: the host does not send it again.
+    #[error("message {id} was written and is not shown yet: {error}")]
+    Unshown {
+        chat: String,
+        id: String,
+        #[source]
+        error: GraphError,
+    },
     #[error(transparent)]
     Graph(#[from] GraphError),
     #[error(transparent)]
@@ -204,16 +209,20 @@ impl<'a, R: Records> Chat<'a, R> {
                     newer += document.newer;
                     found.push(Held { document });
                 }
-                None => newer += usize::from(placed_newer::<ChatFormat>(&record, &operations)),
+                // A newer header hides every operation of its chat.
+                None if placed_newer::<ChatFormat>(&record, &operations) => {
+                    newer += operations.len();
+                }
+                None => {}
             }
         }
         Ok((found, newer))
     }
 
     /// Brings chat's zone of the pod's partition in line with every chat document the pod
-    /// holds: each message is a key of its own, written once, when it is first found, so a
-    /// materialization writes only the messages that are new. Also how a member's chat is
-    /// caught up with no event.
+    /// holds: each message is a key of its own, its revision a digest of the message, so a
+    /// materialization writes only the messages that are new or that another stands in place
+    /// of. Also how a member's chat is caught up with no event.
     ///
     /// # Errors
     ///
@@ -239,10 +248,10 @@ impl<'a, R: Records> Chat<'a, R> {
         }
         let writes: Vec<KeyWrite> = standing
             .into_iter()
-            .filter(|(key, _)| held.get(key) != Some(&Some(REVISION.to_owned())))
-            .map(|(key, node)| {
+            .filter(|(key, (revision, _))| held.get(key).and_then(Option::as_ref) != Some(revision))
+            .map(|(key, (revision, node))| {
                 KeyWrite::new(&self.partition, key)
-                    .revision(REVISION)
+                    .revision(revision)
                     .node(node)
             })
             .collect();
@@ -255,8 +264,9 @@ impl<'a, R: Records> Chat<'a, R> {
         Ok((report, newer))
     }
 
-    /// Every message the chat documents hold, as its key and its node.
-    fn messages_of(documents: &[Held]) -> HashMap<String, Node> {
+    /// Every message the chat documents hold, as its key, its revision and its node. Of one
+    /// writer's messages under one id, the first in the store's order stands.
+    fn messages_of(documents: &[Held]) -> HashMap<String, (String, Node)> {
         let mut messages = HashMap::new();
         for held in documents {
             let chat = key_of(&held.document.record);
@@ -267,6 +277,10 @@ impl<'a, R: Records> Chat<'a, R> {
                 if messages.contains_key(&key) {
                     continue;
                 }
+                let Some(payload) = encode_message(posted) else {
+                    continue;
+                };
+                let revision = blake3::hash(&payload).to_hex().to_string();
                 let text = bounded(&posted.text, MAX_TEXT);
                 let value = match posted.reply_to {
                     Some(reply_to) => {
@@ -281,7 +295,7 @@ impl<'a, R: Records> Chat<'a, R> {
                     writer.to_string(),
                     instant(posted.at),
                 );
-                messages.insert(key, node);
+                messages.insert(key, (revision, node));
             }
         }
         messages
@@ -294,8 +308,9 @@ impl<'a, R: Records> Chat<'a, R> {
     ///
     /// # Errors
     ///
-    /// [`ChatError::Blank`] and [`ChatError::TooLarge`] for a message that is not sent; otherwise
-    /// where the record store or the graph fails.
+    /// [`ChatError::Blank`] and [`ChatError::TooLarge`] for a message that is not sent;
+    /// [`ChatError::Unshown`] where it is written and the graph fails; otherwise where the record
+    /// store or the graph fails.
     pub async fn send(
         &self,
         text: &str,
@@ -328,19 +343,21 @@ impl<'a, R: Records> Chat<'a, R> {
             }
         };
         data.archive_message(&record, &payload).await?;
+        let (chat, id) = (key_of(&record), posted.id.to_string());
+        self.read_back(&chat, &id)
+            .await
+            .map_err(|error| ChatError::Unshown { chat, id, error })
+    }
+
+    async fn read_back(&self, chat: &str, id: &str) -> Result<Message, GraphError> {
         let deliveries = self
             .client
             .deliver(&[event(CHANGED, &self.partition)])
             .await?;
         delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
         let writer = self.records.identity().to_string();
-        self.get(&key_of(&record), &writer, &posted.id.to_string())?
-            .ok_or_else(|| {
-                ChatError::Graph(GraphError::Unavailable(format!(
-                    "message {} was written and could not be read back",
-                    posted.id
-                )))
-            })
+        self.get(chat, &writer, id)?
+            .ok_or_else(|| GraphError::Unavailable(format!("message {id} could not be read back")))
     }
 
     /// The window of `limit` messages that ends `offset` messages before the newest, oldest

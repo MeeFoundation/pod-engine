@@ -225,6 +225,7 @@ pub struct NoteView {
     /// The note's document, as a key.
     pub key: String,
     pub title: String,
+    /// At most [`MAX_TEXT`] bytes of it; [`Notes::whole_text`] reads all.
     pub text: String,
     /// The member that placed it.
     pub author: String,
@@ -257,13 +258,22 @@ pub enum NotesError {
     #[error("no note is held under '{0}'")]
     Unknown(String),
     /// The note no longer reads what the editor started from; nothing was written. Holds the note
-    /// as it reads now, for the host to merge, write over or keep both.
+    /// as it reads now, for the host to write over it or save a second note.
     #[error("the note changed since it was read")]
     Changed(Box<NoteView>),
+    /// Nothing was written: the new text is over [`MAX_TEXT`], or the note is and the editor did
+    /// not start from all of it.
     #[error(
-        "a note of {0} bytes is over the {MAX_TEXT} the graph holds, so it is not saved whole"
+        "a note's text of {0} bytes is over the {MAX_TEXT} the graph holds, so it is not saved"
     )]
     TooLong(usize),
+    /// Written, and the graph does not show it yet: the host does not write it again.
+    #[error("note '{key}' was written and is not shown yet: {error}")]
+    Unshown {
+        key: String,
+        #[source]
+        error: GraphError,
+    },
     #[error(transparent)]
     Note(#[from] NoteError),
     #[error(transparent)]
@@ -331,7 +341,11 @@ impl<'a, R: Records> Notes<'a, R> {
                     newer += document.newer;
                     notes.push(Note::from_document(document));
                 }
-                None => newer += usize::from(placed_newer::<NoteFormat>(&record, &operations)),
+                // A newer header hides every operation of its note.
+                None if placed_newer::<NoteFormat>(&record, &operations) => {
+                    newer += operations.len();
+                }
+                None => {}
             }
         }
         let standing: HashSet<String> = notes.iter().map(|n| key_of(&n.record)).collect();
@@ -401,15 +415,37 @@ impl<'a, R: Records> Notes<'a, R> {
             .map(NoteView::from))
     }
 
+    /// The whole text of the note under `key`, folded from its records.
+    ///
+    /// # Errors
+    ///
+    /// A key that names no note the pod holds, or the record store failing.
+    pub async fn whole_text(&self, key: &str) -> Result<String, NotesError> {
+        Ok(self.read(key).await?.1.text([]).as_string())
+    }
+
+    async fn read(&self, key: &str) -> Result<(RecordRef, Note), NotesError> {
+        let unknown = || NotesError::Unknown(key.to_owned());
+        let record = record_of(key, RecordKind::MergeableDocument).ok_or_else(unknown)?;
+        let operations = DataAccess::new(self.records).read_document(&record).await?;
+        let note = Document::read::<NoteFormat>(record, &operations)
+            .map(Note::from_document)
+            .ok_or_else(unknown)?;
+        Ok((record, note))
+    }
+
     /// Places a note titled `title`, created `at` milliseconds since 1970, and reads it back
     /// from the graph.
     ///
     /// # Errors
     ///
-    /// A title that is not one, or the record store or the graph failing.
+    /// A title that is not one, or the record store failing; [`NotesError::Unshown`] where the
+    /// note is placed and the graph fails.
     pub async fn create(&self, title: &str, at: u64) -> Result<NoteView, NotesError> {
-        let record = create(self.records, title, at).await?;
-        self.read_back(&key_of(&record)).await
+        let key = key_of(&create(self.records, title, at).await?);
+        self.read_back(&key)
+            .await
+            .map_err(|error| NotesError::Unshown { key, error })
     }
 
     /// Makes the note under `key` read `text`, where it still reads `seen`, the text the editor
@@ -418,10 +454,11 @@ impl<'a, R: Records> Notes<'a, R> {
     ///
     /// # Errors
     ///
-    /// [`NotesError::Changed`] where the note no longer reads `seen`, [`NotesError::TooLong`]
-    /// where it is longer than the graph holds, so no editor has seen all of it; a key that names
-    /// no note the pod holds, a batch that is not written, or the record store or the graph
-    /// failing.
+    /// [`NotesError::Changed`] where the note no longer reads `seen`; [`NotesError::TooLong`]
+    /// where `text` is over [`MAX_TEXT`], or the note is and `seen` is not all of it
+    /// ([`Notes::whole_text`]); [`NotesError::Unshown`] where the batch is written and the graph
+    /// fails; a key that names no note the pod holds, a batch that is not written, or the record
+    /// store or the graph failing.
     pub async fn set_text(
         &self,
         key: &str,
@@ -429,43 +466,49 @@ impl<'a, R: Records> Notes<'a, R> {
         text: &str,
         at: u64,
     ) -> Result<NoteView, NotesError> {
-        let unknown = || NotesError::Unknown(key.to_owned());
-        let record = record_of(key, RecordKind::MergeableDocument).ok_or_else(unknown)?;
-        let operations = DataAccess::new(self.records).read_document(&record).await?;
-        let note = Document::read::<NoteFormat>(record, &operations)
-            .map(Note::from_document)
-            .ok_or_else(unknown)?;
+        if text.len() > MAX_TEXT {
+            return Err(NotesError::TooLong(text.len()));
+        }
+        let (record, note) = self.read(key).await?;
         let shown = note.text([]);
         let current = shown.as_string();
-        if current.len() > MAX_TEXT {
-            return Err(NotesError::TooLong(current.len()));
-        }
         if current != seen && current != text {
+            if current.len() > MAX_TEXT {
+                return Err(NotesError::TooLong(current.len()));
+            }
             let current = self.read_back(key).await?;
             return Err(NotesError::Changed(Box::new(current)));
         }
+        let mut written = false;
         if let Some(change) = Change::between(&shown, text) {
             let mut typing = Typing::default();
             let writer = self.records.identity();
             typing.change(&shown, &change, || BatchId::by(writer));
             if let Some(batch) = typing.take(at) {
                 write(self.records, &record, &batch).await?;
+                written = true;
             }
         }
-        self.read_back(key).await
+        self.read_back(key).await.map_err(|error| {
+            if written {
+                NotesError::Unshown {
+                    key: key.to_owned(),
+                    error,
+                }
+            } else {
+                error.into()
+            }
+        })
     }
 
-    async fn read_back(&self, key: &str) -> Result<NoteView, NotesError> {
+    async fn read_back(&self, key: &str) -> Result<NoteView, GraphError> {
         let deliveries = self
             .client
             .deliver(&[event(CHANGED, &self.partition)])
             .await?;
         delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
-        self.get(key)?.ok_or_else(|| {
-            NotesError::Graph(GraphError::Unavailable(format!(
-                "note {key} was written and could not be read back"
-            )))
-        })
+        self.get(key)?
+            .ok_or_else(|| GraphError::Unavailable(format!("note {key} could not be read back")))
     }
 }
 

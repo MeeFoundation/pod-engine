@@ -43,8 +43,79 @@ pub struct Delivery {
 /// The event types a materialization is registered for, and the materialization.
 pub(crate) type Registered = (Vec<String>, Arc<dyn Materializer>);
 
-/// The lock each client's materialization of each partition runs under.
-pub(crate) type Runs = Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>>;
+/// The runs of each client's materialization of each partition.
+pub(crate) type Runs = Mutex<HashMap<(String, String), Arc<Run>>>;
+
+/// One client's materialization of one partition: one run at a time, and the calls that wait
+/// share the next one.
+#[derive(Default)]
+pub(crate) struct Run {
+    /// Held through a run; the last one that finished.
+    done: tokio::sync::Mutex<Option<Done>>,
+    queue: Mutex<Queue>,
+}
+
+struct Done {
+    number: u64,
+    registration: u64,
+    result: Result<Report, String>,
+}
+
+/// The runs started, and the events no finished run has had.
+#[derive(Default)]
+struct Queue {
+    started: u64,
+    events: Vec<Event>,
+}
+
+impl Run {
+    /// The result of a run that starts after this call: one of its own, or the one another call
+    /// started while this one waited.
+    async fn after(
+        &self,
+        materializer: &dyn Materializer,
+        client: &Client,
+        registration: u64,
+        partition: &str,
+        events: Vec<Event>,
+    ) -> Result<Report, String> {
+        let next = {
+            let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.events.extend(events);
+            queue.started + 1
+        };
+        let mut done = self.done.lock().await;
+        if let Some(done) = done.as_ref() {
+            if done.number >= next && done.registration == registration {
+                return done.result.clone();
+            }
+        }
+        // Left in the queue until the run finishes: a run dropped half way passes them on.
+        let (number, taken, events) = {
+            let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            queue.started += 1;
+            let mut events: Vec<Event> = Vec::new();
+            for event in &queue.events {
+                if !events.contains(event) {
+                    events.push(event.clone());
+                }
+            }
+            (queue.started, queue.events.len(), events)
+        };
+        let result = materializer.materialize(client, partition, &events).await;
+        self.queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .events
+            .drain(..taken);
+        *done = Some(Done {
+            number,
+            registration,
+            result: result.clone(),
+        });
+        result
+    }
+}
 
 /// A client of the graph: it reads through handles held to its grant, and writes and announces
 /// only there, into the zones of its own name (`info`, and `info:subjects`).
@@ -52,11 +123,17 @@ pub(crate) type Runs = Mutex<HashMap<(String, String), Arc<tokio::sync::Mutex<()
 pub struct Client {
     graph: Arc<Graph>,
     name: String,
+    /// For the client a materialization is given: the registration it was made for.
+    registration: Option<u64>,
 }
 
 impl Client {
     pub(crate) fn new(graph: Arc<Graph>, name: String) -> Self {
-        Self { graph, name }
+        Self {
+            graph,
+            name,
+            registration: None,
+        }
     }
 
     pub fn name(&self) -> &str {
@@ -92,6 +169,19 @@ impl Client {
             self.name.clone(),
             Some(partitions),
         ))
+    }
+
+    /// Asked with the write gate held: a grant taken back, or a registration left, while a write
+    /// waited for the gate refuses it.
+    pub(crate) fn admit(&self, partition: &str) -> GraphResult<()> {
+        self.permit_partition(partition)?;
+        if self
+            .registration
+            .is_some_and(|r| r != self.graph.departures(&self.name))
+        {
+            return Err(GraphError::UnregisteredClient(self.name.clone()));
+        }
+        Ok(())
     }
 
     fn permit_partition(&self, partition: &str) -> GraphResult<()> {
@@ -135,7 +225,7 @@ impl Client {
         for write in &writes {
             self.permit(kind, &write.partition)?;
         }
-        self.graph.write_many(kind, writes)
+        self.graph.write_held(Some(self), kind, writes)
     }
 
     /// [`Graph::remove`].
@@ -145,7 +235,7 @@ impl Client {
     /// As [`Client::write`].
     pub fn remove(&self, kind: &str, partition: &str, key: &str) -> GraphResult<Report> {
         self.permit(kind, partition)?;
-        self.graph.remove(kind, partition, key)
+        self.graph.remove_held(Some(self), kind, partition, key)
     }
 
     /// [`Graph::keys`].
@@ -163,8 +253,12 @@ impl Client {
     ///
     /// # Errors
     ///
-    /// Where an event names a partition not granted; nothing is called then.
+    /// Where an event names a partition not granted, or this is the client a materialization was
+    /// given, which delivers nothing; nothing is called then.
     pub async fn deliver(&self, events: &[Event]) -> GraphResult<Vec<Delivery>> {
+        if self.registration.is_some() {
+            return Err(GraphError::DeliveryInMaterialization(self.name.clone()));
+        }
         for event in events {
             self.permit_partition(&event.partition)?;
         }
@@ -174,7 +268,8 @@ impl Client {
 
 impl Graph {
     /// Grant the client `name` these partitions, in place of any it had. Grants live as long as
-    /// the graph is open: a graph opened again grants nothing until the application does.
+    /// the graph is open: a graph opened again grants nothing until the application does. It waits
+    /// for a write under way, so none lands in a partition taken back once this returns.
     pub fn grant<I, P>(&self, name: &str, partitions: I)
     where
         I: IntoIterator<Item = P>,
@@ -183,14 +278,17 @@ impl Graph {
         let mut granted: Vec<String> = partitions.into_iter().map(Into::into).collect();
         granted.sort();
         granted.dedup();
+        let _writing = self.hold_writes();
         self.grants
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_owned(), granted);
     }
 
-    /// Take back every partition of the client `name`; handles it made read nothing more.
+    /// Take back every partition of the client `name`; handles it made read nothing more, and no
+    /// write of the client's lands once this returns.
     pub fn revoke(&self, name: &str) {
+        let _writing = self.hold_writes();
         self.grants
             .write()
             .unwrap_or_else(PoisonError::into_inner)
@@ -237,23 +335,29 @@ impl Graph {
 
     /// Call every materialization registered for the events' types, once for each partition those
     /// events name and its client is granted, one after another. One that fails does not stop the
-    /// others. A call waits while the same client's materialization of the same partition runs, so
-    /// a materialization delivers no event of its own partition.
+    /// others. A call waits while the same client's materialization of the same partition runs,
+    /// and the calls that wait share one run after it. A materialization delivers no event.
     pub async fn deliver(self: &Arc<Self>, events: &[Event]) -> Vec<Delivery> {
-        let registered: Vec<(String, Registered)> = self
-            .materializers
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .map(|(kind, registered)| (kind.clone(), registered.clone()))
-            .collect();
+        let registered: Vec<(String, u64, Registered)> = {
+            // No client leaves between reading a materialization and its registration.
+            let _reading = self.hold_reads();
+            self.materializers
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .map(|(kind, registered)| (kind.clone(), self.departures(kind), registered.clone()))
+                .collect()
+        };
         let mut partitions: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
         for event in events {
             partitions.entry(&event.partition).or_default().push(event);
         }
         let mut deliveries = Vec::new();
-        for (kind, (types, materializer)) in registered {
-            let client = self.client(&kind);
+        for (kind, registration, (types, materializer)) in registered {
+            let client = Client {
+                registration: Some(registration),
+                ..self.client(&kind)
+            };
             let granted = client.granted();
             for (partition, events) in &partitions {
                 if !granted.iter().any(|p| p == partition) {
@@ -267,9 +371,16 @@ impl Graph {
                 if events.is_empty() {
                     continue;
                 }
-                let run = self.run_of(&kind, partition);
-                let _running = run.lock().await;
-                let result = materializer.materialize(&client, partition, &events).await;
+                let result = self
+                    .run_of(&kind, partition)
+                    .after(
+                        materializer.as_ref(),
+                        &client,
+                        registration,
+                        partition,
+                        events,
+                    )
+                    .await;
                 deliveries.push(Delivery {
                     kind: kind.clone(),
                     partition: (*partition).to_owned(),
@@ -280,7 +391,7 @@ impl Graph {
         deliveries
     }
 
-    fn run_of(&self, kind: &str, partition: &str) -> Arc<tokio::sync::Mutex<()>> {
+    fn run_of(&self, kind: &str, partition: &str) -> Arc<Run> {
         let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(
             runs.entry((kind.to_owned(), partition.to_owned()))

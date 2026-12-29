@@ -28,6 +28,22 @@ fn now<T>(future: impl Future<Output = T>) -> T {
     }
 }
 
+/// Runs futures side by side, polling each in turn, the first of them first.
+fn together<F: Future>(futures: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let mut runs: Vec<_> = futures.into_iter().map(|f| Some(Box::pin(f))).collect();
+    let mut outputs: Vec<Option<F::Output>> = runs.iter().map(|_| None).collect();
+    let mut context = Context::from_waker(Waker::noop());
+    while runs.iter().any(Option::is_some) {
+        for (run, output) in runs.iter_mut().zip(&mut outputs) {
+            if let Some(Poll::Ready(out)) = run.as_mut().map(|r| r.as_mut().poll(&mut context)) {
+                *output = Some(out);
+                *run = None;
+            }
+        }
+    }
+    outputs.into_iter().flatten().collect()
+}
+
 struct Opened {
     graph: Arc<Graph>,
     _dir: Scratch,
@@ -199,6 +215,16 @@ fn a_client_writes_and_announces_only_within_its_grant() {
         now(client.deliver(&[event(RECORDS, TRAVEL)])).unwrap_err(),
         not_granted
     );
+
+    graph.revoke(NOTES);
+    assert_eq!(
+        client.write(NOTES, note(GINGER, "n4", "alice", 4, "vet again")),
+        Err(GraphError::NotGranted {
+            client: NOTES.into(),
+            partition: GINGER.into()
+        })
+    );
+    assert_eq!(notes(graph, &[GINGER]), 1);
 }
 
 #[test]
@@ -285,24 +311,131 @@ fn one_clients_materializations_of_one_partition_run_one_at_a_time() {
         graph
             .register_materializer(CHAT, &[RECORDS], slow.clone())
             .expect("the call succeeds");
-        let (first, second) = ([event(RECORDS, GINGER)], [event(RECORDS, second)]);
-        let mut runs = [
-            Some(Box::pin(graph.deliver(&first))),
-            Some(Box::pin(graph.deliver(&second))),
-        ];
-        let mut context = Context::from_waker(Waker::noop());
-        while runs.iter().any(Option::is_some) {
-            for run in &mut runs {
-                if run
-                    .as_mut()
-                    .is_some_and(|r| r.as_mut().poll(&mut context).is_ready())
-                {
-                    *run = None;
-                }
-            }
-        }
+        let deliveries = [[event(RECORDS, GINGER)], [event(RECORDS, second)]];
+        together(deliveries.iter().map(|events| graph.deliver(events)));
         assert_eq!(slow.running.lock().expect("the count").1, at_once);
     }
+}
+
+/// A materialization that waits once before it ends, keeping the event types of each call.
+#[derive(Default)]
+struct Gathers {
+    calls: Mutex<Vec<Vec<String>>>,
+}
+
+impl Materializer for Gathers {
+    fn materialize<'a>(
+        &'a self,
+        _: &'a Client,
+        _: &'a str,
+        events: &'a [Event],
+    ) -> Materializing<'a> {
+        Box::pin(async move {
+            let types = events.iter().map(|e| e.event_type.clone()).collect();
+            self.calls.lock().expect("the calls").push(types);
+            Yield(false).await;
+            Ok(Report::default())
+        })
+    }
+}
+
+/// Five deliveries while the first one's run is going: the other four share one run, which is
+/// given their events once each.
+#[test]
+fn the_calls_that_wait_for_a_run_share_the_next_one() {
+    let device = opened();
+    let graph = &device.graph;
+    graph.grant(CHAT, [GINGER]);
+    let gathers = Arc::new(Gathers::default());
+    graph
+        .register_materializer(CHAT, &[RECORDS, CHAT_CHANGED], gathers.clone())
+        .expect("the call succeeds");
+
+    let events = [RECORDS, RECORDS, CHAT_CHANGED, RECORDS, CHAT_CHANGED]
+        .map(|event_type| [event(event_type, GINGER)]);
+    let delivered = together(events.iter().map(|events| graph.deliver(events)));
+
+    let answered: Vec<bool> = delivered
+        .iter()
+        .map(|d| d.len() == 1 && d[0].result.is_ok())
+        .collect();
+    assert_eq!(answered, [true; 5]);
+    assert_eq!(
+        *gathers.calls.lock().expect("the calls"),
+        [vec![RECORDS], vec![RECORDS, CHAT_CHANGED]]
+    );
+}
+
+/// A materialization that waits, then writes a note and tries to deliver, keeping what each was
+/// told.
+#[derive(Default)]
+struct Late {
+    wrote: Mutex<Option<Result<(), GraphError>>>,
+    delivered: Mutex<Option<Result<usize, GraphError>>>,
+}
+
+impl Materializer for Late {
+    fn materialize<'a>(
+        &'a self,
+        client: &'a Client,
+        partition: &'a str,
+        events: &'a [Event],
+    ) -> Materializing<'a> {
+        Box::pin(async move {
+            Yield(false).await;
+            let wrote = client.write(NOTES, note(partition, "n1", "alice", 1, "vet"));
+            *self.wrote.lock().expect("the write") = Some(wrote.map(|_| ()));
+            let delivered = client.deliver(events).await.map(|d| d.len());
+            *self.delivered.lock().expect("the delivery") = Some(delivered);
+            Ok(Report::default())
+        })
+    }
+}
+
+#[test]
+fn a_materialization_delivers_no_event() {
+    let device = opened();
+    let graph = &device.graph;
+    graph.grant(NOTES, [GINGER]);
+    let late = Arc::new(Late::default());
+    graph
+        .register_materializer(NOTES, &[RECORDS], late.clone())
+        .expect("the call succeeds");
+
+    together([graph.deliver(&[event(RECORDS, GINGER)])]);
+
+    assert_eq!(*late.wrote.lock().expect("the write"), Some(Ok(())));
+    assert_eq!(
+        *late.delivered.lock().expect("the delivery"),
+        Some(Err(GraphError::DeliveryInMaterialization(NOTES.into())))
+    );
+}
+
+/// A client that unregisters and registers again while a materialization of the old registration
+/// runs: that run writes nothing.
+#[test]
+fn a_run_of_a_registration_that_was_left_writes_nothing() {
+    let device = opened();
+    let graph = &device.graph;
+    graph.grant(NOTES, [GINGER]);
+    let late = Arc::new(Late::default());
+    graph
+        .register_materializer(NOTES, &[RECORDS], late.clone())
+        .expect("the call succeeds");
+
+    let events = [event(RECORDS, GINGER)];
+    let mut run = Box::pin(graph.deliver(&events));
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(run.as_mut().poll(&mut context).is_pending());
+    graph.unregister(NOTES).expect("the call succeeds");
+    graph.register(ontology(NOTES)).expect("the kind registers");
+    together([run]);
+
+    assert_eq!(
+        *late.wrote.lock().expect("the write"),
+        Some(Err(GraphError::UnregisteredClient(NOTES.into())))
+    );
+    assert_eq!(notes(graph, &[GINGER]), 0);
 }
 
 /// Clearing a client takes out the kinds registered under it too, their data and registrations,

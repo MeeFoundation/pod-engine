@@ -8,15 +8,21 @@ use std::sync::Arc;
 use anyhow::{ensure, Result};
 use common::{PodRecords, TwoMembers};
 use graph_query_engine::materialize::KeyWrite;
-use graph_query_engine::{Graph, Ontology};
-use pod_tools::notes::{self, encode_batch, BatchId, Change, Notes, NotesError, Text, Typing};
-use pod_tools::{Operation, PdnId, RecordKind, RecordRef, Records, RecordsError};
+use graph_query_engine::{Event, Graph, Ontology};
+use pod_tools::notes::{
+    self, encode_batch, encode_header, Batch, BatchId, Change, Header, NoteRef, Notes, NotesError,
+    Step, Style, Text, Typing,
+};
+use pod_tools::{
+    Newer, Operation, PdnId, RecordKind, RecordRef, Records, RecordsError, RECORDS_CHANGED,
+};
 
 const REGISTRY: &str = include_str!("../../graph-query-engine/tests/fixtures/mee-registry.json");
 const HOST_TYPES: &str = include_str!("fixtures/host-types.json");
 
 struct Device {
     graph: Arc<Graph>,
+    newer: Arc<Newer>,
     _dir: tempfile::TempDir,
 }
 
@@ -27,9 +33,13 @@ impl Device {
             dir.path(),
             &Ontology::layered(&[REGISTRY, HOST_TYPES])?,
         )?);
-        notes::register(&graph, pod.pods(identity))?;
+        let newer = notes::register(&graph, pod.pods(identity))?;
         graph.grant(notes::KIND, [pod.pod.to_string()]);
-        Ok(Self { graph, _dir: dir })
+        Ok(Self {
+            graph,
+            newer,
+            _dir: dir,
+        })
     }
 
     fn notes<'a>(&self, records: &'a PodRecords) -> Result<Notes<'a, PodRecords>> {
@@ -221,24 +231,94 @@ async fn a_save_over_a_note_that_changed_is_refused() -> Result<()> {
     Ok(())
 }
 
-/// A note longer than the graph holds is not saved whole: the editor has not seen its end.
+/// A save of a text longer than the graph holds is refused and writes nothing.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_note_longer_than_the_graph_holds_is_not_saved_whole() -> Result<()> {
+async fn a_text_longer_than_the_graph_holds_is_not_saved() -> Result<()> {
     let pod = TwoMembers::new().await?;
     let records = pod.records(pod.owner);
     let device = Device::new(&pod, pod.owner)?;
     let alice = device.notes(&records)?;
     let trip = alice.create("Trip", 1_000).await?;
     let long = "a".repeat(notes::MAX_TEXT + 1);
-    let shown = alice.set_text(&trip.key, "", &long, 2_000).await?.text;
-    assert_eq!(shown.len(), notes::MAX_TEXT);
 
+    let refused = alice.set_text(&trip.key, "", &long, 2_000).await;
+    assert!(
+        matches!(refused, Err(NotesError::TooLong(len)) if len == long.len()),
+        "{refused:?}"
+    );
+    assert_eq!(notes::list(&records).await?[0].batches, []);
+    Ok(())
+}
+
+/// A note already longer than the graph holds, as edits merged from two members can make it, is
+/// not saved from the part the graph holds, and is shortened from all of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_longer_than_the_graph_holds_is_shortened_from_all_of_it() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let alice = device.notes(&records)?;
+    let trip = alice.create("Trip", 1_000).await?;
+    let long = "a".repeat(notes::MAX_TEXT + 1);
+    let empty = Text::fold([]);
+    let change = Change::between(&empty, &long).expect("a change");
+    let mut typing = Typing::default();
+    typing.change(&empty, &change, || BatchId::by(pod.owner));
+    let batch = typing.take(2_000).expect("a batch");
+    let record = notes::list(&records).await?[0].record;
+    notes::write(&records, &record, &batch).await?;
+    alice.catch_up().await?;
+
+    let shown = alice.get(&trip.key)?.expect("the note").text;
+    assert_eq!(shown.len(), notes::MAX_TEXT);
     let refused = alice.set_text(&trip.key, &shown, "short", 3_000).await;
     assert!(
         matches!(refused, Err(NotesError::TooLong(len)) if len == long.len()),
         "{refused:?}"
     );
-    let note = notes::list(&records).await?;
-    assert_eq!(note[0].text([]).as_string().len(), long.len());
+
+    let whole = alice.whole_text(&trip.key).await?;
+    assert_eq!(whole, long);
+    let saved = alice.set_text(&trip.key, &whole, "short", 4_000).await?;
+    assert_eq!(saved.text, "short");
+    Ok(())
+}
+
+/// A note whose header a newer version wrote reads as no note, and every operation of it is
+/// counted for the pod.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_newer_header_counts_every_operation_of_its_note() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let header = Header {
+        title: "Trip".to_owned(),
+        at: 1,
+    };
+    let mut newer = encode_header(&header).expect("a title");
+    newer[4] += 1;
+    let record = records.place(RecordKind::MergeableDocument, &newer).await?;
+    let batch = Batch {
+        id: BatchId::by(pod.owner),
+        at: 2,
+        steps: vec![Step::Insert {
+            lamport: 1,
+            parent: NoteRef::Start,
+            style: Style::PLAIN,
+            text: "vet".to_owned(),
+        }],
+    };
+    notes::write(&records, &record, &batch).await?;
+
+    let alice = device.notes(&records)?;
+    device
+        .graph
+        .deliver(&[Event {
+            event_type: RECORDS_CHANGED.to_owned(),
+            partition: records.pod.to_string(),
+        }])
+        .await;
+    assert_eq!(alice.list()?, []);
+    assert_eq!(device.newer.count(&records.pod.to_string()), 2);
     Ok(())
 }

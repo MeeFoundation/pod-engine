@@ -96,6 +96,8 @@ pub enum GraphError {
         client: String,
         partition: String,
     },
+    /// An event delivered by the client a materialization was given.
+    DeliveryInMaterialization(String),
     /// A zone that is not the client's own.
     NotItsZone {
         client: String,
@@ -147,6 +149,9 @@ impl fmt::Display for GraphError {
             ),
             Self::NotGranted { client, partition } => {
                 write!(f, "'{client}' is not granted the partition '{partition}'")
+            }
+            Self::DeliveryInMaterialization(client) => {
+                write!(f, "the materialization of '{client}' delivers no events")
             }
             Self::NotItsZone { client, kind } => {
                 write!(f, "the zone '{kind}' is not '{client}'s own")

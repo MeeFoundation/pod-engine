@@ -47,7 +47,7 @@ fn batch(payload: &[u8]) -> Option<Batch> {
 fn the_shared_note_vectors_read_alike() {
     let vectors: Vec<(&str, Vec<u8>)> = lines()
         .into_iter()
-        .filter(|l| l[0] != "fold")
+        .filter(|l| l[0] != "fold" && !l[0].starts_with("by-"))
         .map(|l| (l[0], hex(l[1])))
         .collect();
     let named = |name: &str| vectors.iter().find(|(n, _)| *n == name).unwrap().1.clone();
@@ -107,6 +107,26 @@ fn the_shared_note_vectors_read_alike() {
     assert_eq!(malformed.len(), 18);
     for (name, bytes) in malformed {
         assert_eq!(NoteFormat::decode(bytes), None, "{name}");
+    }
+}
+
+/// Each shared batch is read under the writer whose id its own starts with, and under no other.
+#[test]
+fn the_shared_batches_are_read_under_their_writer_alone() {
+    let cases: Vec<Vec<&str>> = lines()
+        .into_iter()
+        .filter(|l| l[0].starts_with("by-"))
+        .collect();
+    assert_eq!(cases.len(), 2);
+    for line in cases {
+        let writer = <[u8; 32]>::try_from(hex(line[1])).unwrap();
+        let batch = batch(&hex(line[2])).unwrap();
+        assert_eq!(
+            batch.id.is_by(pod_tools::PdnId::from_bytes(writer)),
+            line[0] == "by-own",
+            "{}",
+            line[0]
+        );
     }
 }
 

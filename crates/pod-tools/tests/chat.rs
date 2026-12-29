@@ -2,6 +2,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::{ensure, Result};
@@ -10,8 +11,10 @@ use graph_query_engine::{Event, Graph, Ontology};
 use pod_tools::chat::{
     self, encode_header, encode_message, Chat, ChatError, Header, MessageId, Posted,
 };
-use pod_tools::PdnId;
-use pod_tools::{key_of, Newer, RecordKind, Records as _, RECORDS_CHANGED};
+use pod_tools::{
+    key_of, Newer, Operation, PdnId, Pods, RecordKind, RecordRef, Records, RecordsError,
+    RECORDS_CHANGED,
+};
 use test_utils::eventually;
 
 const REGISTRY: &str = include_str!("../../graph-query-engine/tests/fixtures/mee-registry.json");
@@ -348,5 +351,121 @@ async fn another_members_message_under_the_same_id_displaces_nothing() -> Result
         .get(&sent.chat, &sent.author, &sent.id)?
         .expect("Alice's message is held");
     assert_eq!(kept.text, "vet on Friday");
+    Ok(())
+}
+
+/// Pods that reach no record store, so a materialization writes nothing.
+struct NoPods;
+
+impl Pods for NoPods {
+    type Records = PodRecords;
+
+    fn records(&self, _: &str) -> Option<PodRecords> {
+        None
+    }
+}
+
+/// A send whose record is written and cannot be shown says so and names the message: the pod
+/// holds it, so the host does not send it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_written_and_not_shown_says_it_was_written() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let dir = tempfile::tempdir()?;
+    let graph = Arc::new(Graph::open(
+        dir.path(),
+        &Ontology::layered(&[REGISTRY, HOST_TYPES])?,
+    )?);
+    chat::register(&graph, Arc::new(NoPods))?;
+    graph.grant(chat::KIND, [pod.pod.to_string()]);
+    let chat = Chat::new(&records, graph.client(chat::KIND), pod.pod.to_string())?;
+
+    let sent = chat.send("vet on Friday", None, 1_000).await;
+    let Err(ChatError::Unshown { id, .. }) = sent else {
+        anyhow::bail!("the send answered {sent:?}");
+    };
+
+    chat.catch_up().await?;
+    let window = chat.window(10, 0)?;
+    assert_eq!(window.total, 1);
+    assert_eq!(window.messages[0].id, id);
+    Ok(())
+}
+
+/// One pod's records, with the first message of a document not received until `arrived` is set.
+struct Missing {
+    records: PodRecords,
+    arrived: AtomicBool,
+}
+
+impl Records for Missing {
+    fn identity(&self) -> PdnId {
+        self.records.identity
+    }
+
+    async fn place(&self, kind: RecordKind, payload: &[u8]) -> Result<RecordRef, RecordsError> {
+        self.records.place(kind, payload).await
+    }
+
+    async fn append(&self, record: &RecordRef, operation: &[u8]) -> Result<(), RecordsError> {
+        self.records.append(record, operation).await
+    }
+
+    async fn read(&self, record: &RecordRef) -> Result<Option<Vec<u8>>, RecordsError> {
+        self.records.read(record).await
+    }
+
+    async fn operations(&self, record: &RecordRef) -> Result<Vec<Operation>, RecordsError> {
+        let mut operations = self.records.operations(record).await?;
+        if !self.arrived.load(Ordering::SeqCst) && operations.len() > 1 {
+            operations.remove(1);
+        }
+        Ok(operations)
+    }
+
+    async fn list(&self) -> Result<Vec<RecordRef>, RecordsError> {
+        self.records.list().await
+    }
+}
+
+/// Of one writer's two messages under one id the first in the store's order stands, on a device
+/// that showed the second before the first arrived too.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_message_under_an_id_stands_whichever_arrived_first() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let records = pod.records(pod.owner);
+    let device = Device::new(&pod, pod.owner)?;
+    let document = records
+        .place(
+            RecordKind::MergeableDocument,
+            &encode_header(&Header { at: 1 }),
+        )
+        .await?;
+    for text in ["vet on Friday", "vet cancelled"] {
+        let posted = Posted {
+            id: MessageId([7; 16]),
+            at: 2,
+            reply_to: None,
+            text: text.to_owned(),
+        };
+        records
+            .append(&document, &encode_message(&posted).expect("not blank"))
+            .await?;
+    }
+    let missing = Missing {
+        records: pod.records(pod.owner),
+        arrived: AtomicBool::new(false),
+    };
+    let chat = Chat::new(
+        &missing,
+        device.graph.client(chat::KIND),
+        pod.pod.to_string(),
+    )?;
+
+    chat.catch_up().await?;
+    assert_eq!(texts(&chat.window(10, 0)?), ["vet cancelled"]);
+    missing.arrived.store(true, Ordering::SeqCst);
+    chat.catch_up().await?;
+    assert_eq!(texts(&chat.window(10, 0)?), ["vet on Friday"]);
     Ok(())
 }

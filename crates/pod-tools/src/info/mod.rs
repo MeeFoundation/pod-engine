@@ -186,6 +186,13 @@ pub enum InfoError {
     /// subject.
     #[error("{0}")]
     Refused(String),
+    /// Written, and the graph does not show it yet: the host does not make it again.
+    #[error("claim '{claim_id}' was written and is not shown yet: {error}")]
+    Unshown {
+        claim_id: String,
+        #[source]
+        error: GraphError,
+    },
     #[error(transparent)]
     Graph(#[from] GraphError),
     #[error(transparent)]
@@ -478,7 +485,8 @@ impl<'a, R: Records> Info<'a, R> {
     /// # Errors
     ///
     /// [`InfoError::Refused`] for a type Info does not carry, a value that does not fit it or an
-    /// id already taken; otherwise where the record store or the graph fails.
+    /// id already taken; [`InfoError::Unshown`] where the claim is placed and the graph fails;
+    /// otherwise where the record store or the graph fails.
     pub async fn make(&self, claim: NewClaim) -> Result<Claim, InfoError> {
         if !self.types.claims.contains(&claim.type_id) {
             return Err(InfoError::Refused(format!(
@@ -523,17 +531,21 @@ impl<'a, R: Records> Info<'a, R> {
             )));
         }
         DataAccess::new(self.records).place_value(&payload).await?;
+        self.read_back(&claim_id)
+            .await
+            .map_err(|error| InfoError::Unshown { claim_id, error })
+    }
+
+    async fn read_back(&self, claim_id: &str) -> Result<Claim, GraphError> {
         let deliveries = self
             .client
             .deliver(&[event(CHANGED, &self.partition)])
             .await?;
         delivered(KIND, deliveries).map_err(GraphError::Unavailable)?;
-        let key = claim_key(&self.records.identity().to_string(), &claim_id);
-        let made = self.handle.named(&self.partition, KIND, &key, &claim_id)?;
+        let key = claim_key(&self.records.identity().to_string(), claim_id);
+        let made = self.handle.named(&self.partition, KIND, &key, claim_id)?;
         made.map(Claim::from).ok_or_else(|| {
-            InfoError::Graph(GraphError::Unavailable(format!(
-                "claim {claim_id} was written and could not be read back"
-            )))
+            GraphError::Unavailable(format!("claim {claim_id} could not be read back"))
         })
     }
 

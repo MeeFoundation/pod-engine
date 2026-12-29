@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use lbug::{Connection, Database, SystemConfig};
 use serde_json::{json, Value};
 
+use crate::client::Client;
 use crate::db::{self, Cache, Faults, KeyRows, LinkRow, NodeRow, Scope};
 use crate::materialize::{KeyState, KeyWrite, LeftOut, Report, ToolOntology};
 use crate::shape::{ShapeNode, TypeId, TypeInfo};
@@ -54,6 +55,8 @@ pub struct Graph {
     pub(crate) materializers: RwLock<BTreeMap<String, crate::client::Registered>>,
     /// One run at a time of each client's materialization in each partition.
     pub(crate) runs: crate::client::Runs,
+    /// How many times each kind has been unregistered since the graph opened.
+    departures: RwLock<HashMap<String, u64>>,
     clients: RwLock<BTreeMap<String, ToolOntology>>,
     cache: Mutex<Cache>,
     faults: Faults,
@@ -341,6 +344,7 @@ impl Graph {
             bulk_threshold: BULK_THRESHOLD,
             clients: RwLock::new(clients),
             grants: RwLock::default(),
+            departures: RwLock::default(),
             materializers: RwLock::default(),
             runs: Mutex::default(),
             cache: Mutex::new(Cache::default()),
@@ -404,6 +408,25 @@ impl Graph {
 
     fn cache(&self) -> std::sync::MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// How many times `kind` has been unregistered since the graph opened.
+    pub(crate) fn departures(&self, kind: &str) -> u64 {
+        self.departures
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(kind)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// The write gate, for a change no write may be under way across.
+    pub(crate) fn hold_writes(&self) -> RwLockWriteGuard<'_, ()> {
+        self.gate.write().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn hold_reads(&self) -> RwLockReadGuard<'_, ()> {
+        self.gate.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Take the graph for a write, alone, with every bulk load left unfinished taken out first, so
@@ -500,6 +523,12 @@ impl Graph {
         })
         .map_err(unavailable)?;
         for kind in &kinds {
+            *self
+                .departures
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(kind.clone())
+                .or_default() += 1;
             self.clients
                 .write()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -572,7 +601,21 @@ impl Graph {
 
     /// Take a key out of `kind`'s zone of `partition`.
     pub fn remove(&self, kind: &str, partition: &str, key: &str) -> GraphResult<Report> {
+        self.remove_held(None, kind, partition, key)
+    }
+
+    /// [`Graph::remove`] for `holder`, admitted again once the write gate is held.
+    pub(crate) fn remove_held(
+        &self,
+        holder: Option<&Client>,
+        kind: &str,
+        partition: &str,
+        key: &str,
+    ) -> GraphResult<Report> {
         let (writing, conn) = self.begin_write()?;
+        if let Some(client) = holder {
+            client.admit(partition)?;
+        }
         self.registration(&writing, kind)?;
         let zone = db::zone(partition, kind);
         let held = db::held_keys(&conn, std::slice::from_ref(&zone)).map_err(unavailable)?;
@@ -605,9 +648,24 @@ impl Graph {
     /// Write many keys of `kind`'s zones at once; a later write of the same key wins. Keys into
     /// zones that hold nothing yet load in one bulk load when they bring at least the bulk
     /// threshold's nodes; every other key is written in a transaction of its own.
-    #[allow(clippy::too_many_lines)] // one write: its keys compared with the graph, then in bulk or one at a time
     pub fn write_many(&self, kind: &str, writes: Vec<KeyWrite>) -> GraphResult<Report> {
+        self.write_held(None, kind, writes)
+    }
+
+    /// [`Graph::write_many`] for `holder`, admitted again once the write gate is held.
+    #[allow(clippy::too_many_lines)] // one write: its keys compared with the graph, then in bulk or one at a time
+    pub(crate) fn write_held(
+        &self,
+        holder: Option<&Client>,
+        kind: &str,
+        writes: Vec<KeyWrite>,
+    ) -> GraphResult<Report> {
         let (writing, conn) = self.begin_write()?;
+        if let Some(client) = holder {
+            for write in &writes {
+                client.admit(&write.partition)?;
+            }
+        }
         let ontology = self.registration(&writing, kind)?;
         let client = fingerprint(
             serde_json::to_string(&ontology)
