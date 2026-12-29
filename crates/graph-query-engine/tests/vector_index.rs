@@ -288,6 +288,68 @@ fn an_index_cut_short_in_its_making_opens_as_new() {
     assert_eq!(nearest(&g, &index, &unit(1), 1)[0].0.id, "a");
 }
 
+/// Removing a partition takes its entries out of every index, one open and one not, and its
+/// nodes out of the graph; another partition's stay.
+#[test]
+fn removing_a_partition_takes_its_entries_out_of_every_index() {
+    let dir = Scratch::new();
+    let g = Arc::new(open_in(dir.path()));
+    register_all(&g);
+    g.write(NOTES, note("Travel", "n1", "alice", 1, "passport"))
+        .unwrap();
+    assert_eq!(g.partitions().unwrap(), ["Travel"]);
+    let held = || {
+        vec![
+            entry("t", "Travel", "Alice's passport expires 2027-09-01"),
+            entry("g", "Ginger", "Ginger takes amoxicillin"),
+        ]
+    };
+    let open = g.index("open", 8).unwrap();
+    open.add(held(), &[unit(1), unit(2)]).unwrap();
+    let closed = g.index("closed", 8).unwrap();
+    closed.add(held(), &[unit(1), unit(2)]).unwrap();
+    // A search builds the HNSW index, so the removal deletes out of a built one.
+    for index in [&open, &closed] {
+        assert_eq!(ids(nearest(&g, index, &unit(1), 2)), ["t", "g"]);
+    }
+    drop(closed);
+
+    g.remove_partition("Travel").unwrap();
+    // Nothing is left to take, and the call succeeds again.
+    g.remove_partition("Travel").unwrap();
+
+    assert_eq!(g.partitions().unwrap(), Vec::<String>::new());
+    assert_eq!(open.len(), 1);
+    assert_eq!(ids(nearest(&g, &open, &unit(1), 2)), ["g"]);
+    let closed = g.index("closed", 8).unwrap();
+    assert_eq!(closed.len(), 1);
+    assert_eq!(ids(nearest(&g, &closed, &unit(1), 2)), ["g"]);
+    drop((open, closed));
+    drop(g);
+    let g = Arc::new(open_in(dir.path()));
+    assert_eq!(g.index("open", 8).unwrap().len(), 1);
+    assert_eq!(g.index("closed", 8).unwrap().len(), 1);
+}
+
+/// An index whose making was cut short holds nothing, and does not stop a partition's removal.
+#[test]
+fn removing_a_partition_passes_over_an_index_never_finished() {
+    if let Some(dir) = child() {
+        let g = open_in(&dir).with_index_making_aborting();
+        let made = g.index("facts", 8).map(|_| ());
+        unreachable!("before the fault: {made:?}");
+    }
+    let dir = Scratch::new();
+    assert!(aborted(run_child(
+        "removing_a_partition_passes_over_an_index_never_finished",
+        dir.path(),
+        None
+    )));
+    let g = Arc::new(open_in(dir.path()));
+    g.remove_partition("Travel").unwrap();
+    assert_eq!(g.index("facts", 8).unwrap().len(), 0);
+}
+
 /// An index is deleted by its name without being opened, leaving nothing of it; one open is not.
 #[test]
 fn an_index_is_deleted_by_its_name() {

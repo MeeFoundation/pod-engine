@@ -31,7 +31,14 @@ pub struct Entry {
 }
 
 /// The indexes a graph has open, by name: where a search finds the one it names.
-pub(crate) type OpenIndexes = Arc<Mutex<HashMap<String, Weak<Tables>>>>;
+#[derive(Default)]
+pub(crate) struct Registry {
+    pub(crate) names: Mutex<HashMap<String, Weak<Tables>>>,
+    /// Held shared to open, close or delete an index, and alone to reach every index at once.
+    pub(crate) moving: RwLock<()>,
+}
+
+pub(crate) type OpenIndexes = Arc<Registry>;
 
 /// Texts and their vectors, kept in the graph's directory under a name, as its owner holds them:
 /// the owner puts entries in and takes them out.
@@ -153,10 +160,64 @@ fn text(value: Option<&Lv>) -> String {
     }
 }
 
+/// Remove the entries of `ids` in one transaction.
+fn delete_ids(conn: &Connection<'_>, ids: &[String]) -> GraphResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    conn.query("BEGIN TRANSACTION;").map_err(unavailable)?;
+    let removed = (|| {
+        let mut delete = conn.prepare(DELETE).map_err(unavailable)?;
+        for id in ids {
+            conn.execute(&mut delete, vec![("id", Lv::String(id.clone()))])
+                .map_err(unavailable)?;
+        }
+        Ok::<_, GraphError>(())
+    })();
+    match removed {
+        Ok(()) => {
+            conn.query("COMMIT;").map_err(unavailable)?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.query("ROLLBACK;");
+            Err(e)
+        }
+    }
+}
+
+/// Remove the entries of `partition` from the index at `path`, which is not open. One whose making
+/// was cut short holds none.
+pub(crate) fn remove_partition_closed(path: &Path, partition: &str) -> GraphResult<()> {
+    let db = crate::graph::database(path)?;
+    let conn = Connection::new(&db).map_err(unavailable)?;
+    let made = conn
+        .query("CALL show_tables() RETURN name;")
+        .map_err(unavailable)?
+        .any(|r| text(r.first()) == "Chunk");
+    if !made {
+        return Ok(());
+    }
+    let mut query = conn
+        .prepare("MATCH (c:Chunk) WHERE c.part_hex = $part RETURN c.id;")
+        .map_err(unavailable)?;
+    let ids: Vec<String> = conn
+        .execute(&mut query, vec![("part", Lv::String(hex(partition)))])
+        .map_err(unavailable)?
+        .map(|r| text(r.first()))
+        .collect();
+    delete_ids(&conn, &ids)
+}
+
 impl Tables {
     /// Close the database, run `after`, and let the name go; nothing where it is closed already.
     /// Waits for the searches running on it.
     fn close(&self, after: impl FnOnce() -> GraphResult<()>) -> GraphResult<()> {
+        let _moving = self
+            .open
+            .moving
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut db = self.db.write().unwrap_or_else(PoisonError::into_inner);
         let Some(open) = db.take() else {
             return Ok(());
@@ -164,6 +225,7 @@ impl Tables {
         drop(open);
         let done = after();
         self.open
+            .names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&self.name);
@@ -178,6 +240,27 @@ impl Tables {
             .ok_or_else(|| GraphError::NoIndex(self.name.clone()))?;
         let conn = Connection::new(db).map_err(unavailable)?;
         run(&conn)
+    }
+
+    /// Remove the entries of `partition`, all of them or none.
+    pub(crate) fn remove_partition(&self, partition: &str) -> GraphResult<()> {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.with(|conn| {
+            let ids: Vec<String> = self
+                .entries
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .filter(|e| e.partition == partition)
+                .map(|e| e.id.clone())
+                .collect();
+            delete_ids(conn, &ids)?;
+            self.entries
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, e| e.partition != partition);
+            Ok(())
+        })
     }
 
     fn len(&self) -> usize {
@@ -284,8 +367,9 @@ impl VectorIndex {
         dir: Arc<Directory>,
         faults: IndexFaults,
     ) -> GraphResult<Self> {
+        let _moving = open.moving.read().unwrap_or_else(PoisonError::into_inner);
         {
-            let mut names = open.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut names = open.names.lock().unwrap_or_else(PoisonError::into_inner);
             if names.contains_key(name) {
                 return Err(GraphError::IndexHeld(name.to_owned()));
             }
@@ -293,7 +377,8 @@ impl VectorIndex {
             names.insert(name.to_owned(), Weak::new());
         }
         let release = |e: GraphError| {
-            open.lock()
+            open.names
+                .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(name);
             e
@@ -322,7 +407,8 @@ impl VectorIndex {
             indexed: RwLock::new(indexed),
             writing: Mutex::new(()),
         });
-        open.lock()
+        open.names
+            .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(name.to_owned(), Arc::downgrade(&tables));
         Ok(Self {
@@ -486,22 +572,7 @@ impl VectorIndex {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         tables.with(|conn| {
-            conn.query("BEGIN TRANSACTION;").map_err(unavailable)?;
-            let removed = (|| {
-                let mut delete = conn.prepare(DELETE).map_err(unavailable)?;
-                for id in ids {
-                    conn.execute(&mut delete, vec![("id", Lv::String(id.clone()))])
-                        .map_err(unavailable)?;
-                }
-                Ok::<_, GraphError>(())
-            })();
-            match removed {
-                Ok(()) => conn.query("COMMIT;").map_err(unavailable)?,
-                Err(e) => {
-                    let _ = conn.query("ROLLBACK;");
-                    return Err(e);
-                }
-            };
+            delete_ids(conn, ids)?;
             let mut entries = tables
                 .entries
                 .write()

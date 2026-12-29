@@ -15,7 +15,9 @@ use crate::db::{self, Cache, Faults, KeyRows, LinkRow, NodeRow, Scope};
 use crate::materialize::{KeyState, KeyWrite, LeftOut, Report, ToolOntology};
 use crate::shape::{ShapeNode, TypeId, TypeInfo};
 use crate::storage::{fingerprint, remove_database, Directory};
-use crate::vector::{Entry, IndexFaults, OpenIndexes, Tables, VectorIndex, SEARCH_BREADTH};
+use crate::vector::{
+    remove_partition_closed, Entry, IndexFaults, OpenIndexes, Tables, VectorIndex, SEARCH_BREADTH,
+};
 use crate::{
     Direction, Find, GraphError, GraphResult, NodeView, Ontology, Page, PageRequest, PresentType,
     SubjectView,
@@ -561,8 +563,11 @@ impl Graph {
         })
     }
 
-    /// Take out everything in `partition`, every client's zone; the clients stay registered.
+    /// Take out everything in `partition`: its entries in every vector index, open or not, then
+    /// every client's zone of the graph; the clients stay registered. The graph goes last, so it
+    /// names the partition until all of it is gone, and a call that failed is made again.
     pub fn remove_partition(&self, partition: &str) -> GraphResult<()> {
+        self.remove_indexed(partition)?;
         let (_writing, conn) = self.begin_write()?;
         db::in_transaction(&conn, |conn| db::clear_partition(conn, partition)).map_err(unavailable)
     }
@@ -1060,9 +1065,34 @@ impl Graph {
         )
     }
 
+    /// Take the entries of `partition` out of every vector index. No index is opened, closed or
+    /// deleted meanwhile.
+    fn remove_indexed(&self, partition: &str) -> GraphResult<()> {
+        let _moving = self
+            .indexes
+            .moving
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for name in self.dir.index_names()? {
+            let open = self
+                .indexes
+                .names
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&name)
+                .and_then(Weak::upgrade);
+            match open {
+                Some(index) => index.remove_partition(partition)?,
+                None => remove_partition_closed(&self.dir.index(&name)?, partition)?,
+            }
+        }
+        Ok(())
+    }
+
     /// The index open under `name`, as a search reaches it.
     fn open_index(&self, name: &str) -> GraphResult<Arc<Tables>> {
         self.indexes
+            .names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
@@ -1074,7 +1104,16 @@ impl Graph {
     /// Refused where it is open.
     pub fn delete_index(&self, name: &str) -> GraphResult<()> {
         let path = self.dir.index(name)?;
-        let held = self.indexes.lock().unwrap_or_else(PoisonError::into_inner);
+        let _moving = self
+            .indexes
+            .moving
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let held = self
+            .indexes
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if held.contains_key(name) {
             return Err(GraphError::IndexHeld(name.to_owned()));
         }
