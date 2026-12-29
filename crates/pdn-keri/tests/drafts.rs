@@ -60,7 +60,7 @@ fn accept(kel: &mut Kel, drafted: &Drafted, signers: &[(&dyn Signs, u32)], witne
 
 /// A drafted inception, once its device signs it, passes the rules before receipts: one
 /// current key at weight 1, the trait, the device and the paper committed at 1 each. Not
-/// drafted: an inception with 2 witnesses.
+/// drafted: an inception with 2 witnesses, and one with 4.
 #[test]
 fn a_drafted_inception_passes_the_rules_before_receipts() {
     let alice = Alice::new();
@@ -76,13 +76,19 @@ fn a_drafted_inception_passes_the_rules_before_receipts() {
         .unwrap();
     assert_eq!(state.key_state().sn(), 0);
 
-    let two = draft::incept(&Inception {
-        key: key("phone", 0).public(),
-        next: key("phone", 1).digest(),
-        record_key: record("phone"),
-        recovery: Vec::new(),
-        witnesses: prefixes(&alice.tellipod[..2]),
-    });
+    let under = |witnesses: Vec<Primitive>| {
+        draft::incept(&Inception {
+            key: key("phone", 0).public(),
+            next: key("phone", 1).digest(),
+            record_key: record("phone"),
+            recovery: Vec::new(),
+            witnesses,
+        })
+    };
+    let mut witnesses = prefixes(&alice.tellipod);
+    witnesses.push(alice.company[0].prefix());
+    assert_eq!(under(witnesses), Err(Refused::Rule(Rule::EvenWitnesses)));
+    let two = under(prefixes(&alice.tellipod[..2]));
     assert_eq!(two, Err(Refused::Rule(Rule::Witnesses)));
 }
 
@@ -520,8 +526,7 @@ fn a_rotation_that_does_not_follow_the_state_is_not_read() {
 
 /// A rotation signed by 2 of 3 devices that holds another next-key digest for the third, under
 /// the third's record key, is read as changing that device's commitment although its key did
-/// not sign; the rotation as drafted is read as changing none. No rule refuses the changed
-/// rotation: the second party's prompt is what names it.
+/// not sign, though the rules refuse it; the rotation as drafted is read as changing none.
 #[test]
 fn a_commitment_changed_without_its_keys_signature_is_read() {
     let alice = Alice::new();
@@ -543,9 +548,4 @@ fn a_commitment_changed_without_its_keys_signature_is_read() {
         draft.next_digests[3] = key("mallory", 0).digest();
     });
     assert_eq!(read(&moved), [device(&kel, "tablet")]);
-
-    let (phone, laptop) = (key("phone", 3), key("laptop", 2));
-    let pair: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&laptop, 1, Some(2))];
-    let message = receipted(signed(&moved, pair), &kel.witnesses(), &alice.two());
-    assert!(kel.ask(&drafted.establishment(message)).is_ok());
 }

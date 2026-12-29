@@ -23,7 +23,8 @@ pub struct CoSigner {
 pub struct Changes {
     pub linked: Vec<Device>,
     pub revoked: Vec<Device>,
-    /// Devices that stay and whose next-key digest differs although their key does not sign.
+    /// Devices that stay and whose next-key digest differs although their key does not sign: the
+    /// rules refuse such a rotation (`Rule::Recommitted`).
     pub recommitted: Vec<Device>,
     pub witnesses_added: Vec<Primitive>,
     pub witnesses_removed: Vec<Primitive>,
@@ -65,16 +66,9 @@ impl Changes {
                 .map(device)
                 .collect::<Result<Vec<_>, _>>()
         };
-        let recommitted = before
-            .iter()
-            .filter_map(|(digest, role)| Some((digest, role.record_key()?)))
-            .filter(|(digest, key)| {
-                !signing.contains(digest.to_text())
-                    && after
-                        .iter()
-                        .any(|(now, role)| role.record_key() == Some(key) && now != *digest)
-            })
-            .map(|(_, key)| device(key))
+        let recommitted = rules::recommitted(previous, rotation, roles)
+            .into_iter()
+            .map(device)
             .collect::<Result<Vec<_>, _>>()?;
         let co_signer = |side: &[Entry<'_>]| {
             side.iter()

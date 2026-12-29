@@ -16,4 +16,3 @@ The rules ADR-0017 sets on top of KERI, over `kerita` alone among the workspace'
 - What a device does over time: storing and serving KELs, the escrow, witness time, freshness, freezing an identity on duplicity.
 - Collecting receipts: the order in which a rotation goes to its witnesses, and the form a witness hands its receipt over in.
 - Any check of where a key is held: a validator sees a key's type.
-- A rule that a device which does not sign keeps its commitment: the drafts keep it, and the changes of a rotation name a commitment that moved without its key's signature.

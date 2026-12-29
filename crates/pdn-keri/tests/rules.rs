@@ -11,7 +11,7 @@ mod support;
 use kerita::event::{Draft, Event, Ilk, Seal};
 use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Primitive};
-use kerita::state::Verdict as Kerita;
+use kerita::state::{Context, KeyState, Verdict as Kerita};
 use kerita::threshold::{Threshold, Weight};
 use pdn_keri::Rule;
 use pdn_keri::draft::{self, Act, Drafted, Signer};
@@ -117,6 +117,16 @@ fn inception(
     let event = Event::build(ilk, draft).unwrap();
     let message = receipted(signed(&event, signers), &[], &alice.two());
     Establishment::new(message, drafted.roles)
+}
+
+/// `kerita`, which applies none of the crate's rules, accepts `message` after `kel`.
+fn kerita_accepts(kel: &Kel, message: &Message) {
+    let state = kel.state().key_state();
+    let context = Context {
+        accepted: &kel.events,
+        ..Context::default()
+    };
+    assert!(KeyState::accept(Some(state), message, context).is_ok());
 }
 
 /// Rotation 2 as drafted is accepted: the accepted side of every refusal below.
@@ -657,12 +667,88 @@ fn every_current_key_is_an_mldsa65_key() {
     }
 }
 
-/// Lists of 3, 4 and 5 witnesses under a majority are accepted by the rules before receipts.
-/// Refused: a threshold of every witness, a threshold of 1, a list cut to 2, and, each of which
-/// `kerita` accepts, a witness under the transferable ML-DSA-65 code and one under a
-/// non-transferable Ed25519 or P-256 key.
+/// A device that stays and does not sign keeps its next-key digest: rotation 3 is accepted when
+/// the phone and the laptop sign and the tablet's digest is the previous event's, also with the
+/// entries in another order, when the tablet signs and commits to a new key of its own, and when
+/// it is revoked and a watch linked. Refused, where `kerita` accepts each: mallory's digest under
+/// the tablet's record key, and the phone's and the laptop's digests swapped in a rotation the
+/// paper signs alone.
 #[test]
-fn an_event_lists_three_witnesses_under_a_majority() {
+fn another_next_key_for_a_device_that_did_not_sign_is_refused() {
+    let alice = Alice::new();
+    let kel = alice.with_tablet();
+    let (phone, laptop, tablet, paper) = (
+        key("phone", 3),
+        key("laptop", 2),
+        key("tablet", 1),
+        key("paper", 0),
+    );
+    let pair: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&laptop, 1, Some(2))];
+    let ask = |drafted: &Drafted,
+               by: &[(&dyn Signs, u32, Option<u32>)],
+               change: &dyn Fn(&mut Vec<Primitive>, &mut Vec<Role>)| {
+        let mut roles = drafted.roles.roles().to_vec();
+        let mut digests = drafted.event.next_digests().to_vec();
+        change(&mut digests, &mut roles);
+        let statement = RoleStatement::new(roles).unwrap();
+        let event = changed(&drafted.event, |d| {
+            d.next_digests = digests;
+            d.next_threshold = Some(fitted(statement.roles()));
+            d.seals = vec![Seal::Digest(statement.said().clone())];
+        });
+        let message = receipted(signed(&event, by), &kel.witnesses(), &alice.two());
+        kerita_accepts(&kel, &message);
+        kel.ask(&Establishment::new(message, statement)).map(|_| ())
+    };
+    let refused = Err(Verdict::Refused(Rule::Recommitted));
+
+    let by_pair = [signer(0, "phone", 3), signer(2, "laptop", 2)];
+    let drafted = draft::rotate(kel.state(), &by_pair, &[]).unwrap();
+    assert_eq!(ask(&drafted, pair, &|_, _| {}), Ok(()));
+    let reversed = ask(&drafted, pair, &|digests, roles| {
+        digests.reverse();
+        roles.reverse();
+    });
+    assert_eq!(reversed, Ok(()));
+    let moved = ask(&drafted, pair, &|digests, _| {
+        digests[3] = key("mallory", 0).digest();
+    });
+    assert_eq!(moved, refused);
+
+    let signs = [signer(0, "phone", 3), signer(3, "tablet", 1)];
+    let drafted = draft::rotate(kel.state(), &signs, &[]).unwrap();
+    assert_ne!(
+        drafted.event.next_digests()[3],
+        kel.state().key_state().next_digests()[3]
+    );
+    let by: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&tablet, 1, Some(3))];
+    assert_eq!(ask(&drafted, by, &|_, _| {}), Ok(()));
+
+    let acts = [
+        Act::Revoke {
+            record_key: record("tablet"),
+        },
+        Act::Link {
+            next: key("watch", 1).digest(),
+            record_key: record("watch"),
+        },
+    ];
+    let drafted = draft::rotate(kel.state(), &by_pair, &acts).unwrap();
+    assert_eq!(ask(&drafted, pair, &|_, _| {}), Ok(()));
+
+    let drafted = draft::rotate(kel.state(), &[signer(1, "paper", 0)], &[]).unwrap();
+    let by: &[(&dyn Signs, u32, Option<u32>)] = &[(&paper, 0, Some(1))];
+    assert_eq!(ask(&drafted, by, &|_, _| {}), Ok(()));
+    let swapped = ask(&drafted, by, &|digests, _| digests.swap(0, 2));
+    assert_eq!(swapped, refused);
+}
+
+/// Lists of 3 and 5 witnesses under a majority are accepted by the rules before receipts.
+/// Refused: a threshold of every witness, a threshold of 1, a list cut to 2, and, each of which
+/// `kerita` accepts, a list of 4 under its majority, a witness under the transferable ML-DSA-65
+/// code and one under a non-transferable Ed25519 or P-256 key.
+#[test]
+fn an_event_lists_an_odd_number_of_witnesses_under_a_majority() {
     let alice = Alice::new();
     let kel = alice.with_laptop();
     let company = support::prefixes(&alice.company);
@@ -680,7 +766,6 @@ fn an_event_lists_three_witnesses_under_a_majority() {
             .map(|state| state.key_state().witnesses().len())
     };
     assert_eq!(asked(&[], &[], 2), Ok(3));
-    assert_eq!(asked(&company[..1], &[], 3), Ok(4));
     assert_eq!(asked(&company[..2], &[], 3), Ok(5));
 
     let refused = |rule| Err(Verdict::Refused(rule));
@@ -691,6 +776,7 @@ fn an_event_lists_three_witnesses_under_a_majority() {
         refused(Rule::WitnessThreshold)
     );
     assert_eq!(asked(&[], &tellipod[2..], 2), refused(Rule::Witnesses));
+    assert_eq!(asked(&company[..1], &[], 3), refused(Rule::EvenWitnesses));
     assert_eq!(asked(&company[..1], &tellipod[2..], 2), Ok(3));
     for other in [
         alice.company[0].coded("2AAE"),

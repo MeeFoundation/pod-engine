@@ -55,10 +55,14 @@ pub enum Rule {
     RecordKeyTwice,
     #[error("a record key that a rotation dropped")]
     RecordKeyDropped,
+    #[error("another next key for a device that stays and does not sign")]
+    Recommitted,
     #[error("a current key of another type than ML-DSA-65")]
     KeyType,
     #[error("fewer than 3 witnesses")]
     Witnesses,
+    #[error("an even number of witnesses")]
+    EvenWitnesses,
     #[error("a witness threshold other than a majority")]
     WitnessThreshold,
     #[error("a witness under another code than a non-transferable ML-DSA-65 key's")]
@@ -90,6 +94,7 @@ pub(crate) fn check(subject: &Subject<'_>) -> Result<Passed, Rule> {
     committed(subject)?;
     carried(subject)?;
     let dropped = devices(subject.previous, subject.roles)?;
+    commitments(subject)?;
     let previous = subject
         .previous
         .map_or(&[][..], |p| p.key_state().witnesses());
@@ -322,9 +327,61 @@ fn devices(
         .collect())
 }
 
+/// A device that stays and does not sign keeps its next-key digest (ADR-0017 DR-12).
+fn commitments(subject: &Subject<'_>) -> Result<(), Rule> {
+    match subject.previous {
+        Some(previous) if !recommitted(previous, subject.event, subject.roles).is_empty() => {
+            Err(Rule::Recommitted)
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The devices of the previous event that `rotation` lists again under another next-key digest,
+/// although their key is none of its current keys.
+pub(crate) fn recommitted<'p>(
+    previous: &'p IdentityState,
+    rotation: &Event,
+    roles: &RoleStatement,
+) -> Vec<&'p RecordKey> {
+    let signing: BTreeSet<String> = rotation
+        .keys()
+        .iter()
+        .filter_map(|key| commitment(key).ok())
+        .map(|digest| digest.to_text().to_owned())
+        .collect();
+    let held: BTreeMap<&RecordKey, &str> =
+        by_device(previous.key_state().next_digests(), previous.roles())
+            .filter(|(_, digest)| !signing.contains(*digest))
+            .collect();
+    let moved: BTreeSet<&RecordKey> = by_device(rotation.next_digests(), roles)
+        .filter(|(key, digest)| held.get(key).is_some_and(|was| was != digest))
+        .map(|(key, _)| key)
+        .collect();
+    previous
+        .roles()
+        .record_keys()
+        .filter(|key| moved.contains(key))
+        .collect()
+}
+
+/// Each device's record key with the text of its next-key digest.
+fn by_device<'a>(
+    digests: &'a [Primitive],
+    roles: &'a RoleStatement,
+) -> impl Iterator<Item = (&'a RecordKey, &'a str)> {
+    digests
+        .iter()
+        .zip(roles.roles())
+        .filter_map(|(digest, role)| Some((role.record_key()?, digest.to_text())))
+}
+
 fn witnesses(list: &[Primitive], threshold: Option<u128>) -> Result<(), Rule> {
     if list.len() < WITNESSES {
         return Err(Rule::Witnesses);
+    }
+    if list.len().is_multiple_of(2) {
+        return Err(Rule::EvenWitnesses);
     }
     if !list.iter().all(|w| w.code() == WITNESS) {
         return Err(Rule::WitnessKeyType);
