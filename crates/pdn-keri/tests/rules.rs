@@ -129,9 +129,9 @@ fn rotation_2_as_drafted_is_accepted() {
     assert_eq!(next.roles().roles().len(), 4);
 }
 
-/// An inception that sets `EO` and lists one current key at weight 1 is accepted. Refused: the
-/// same without the trait, as a delegated inception, with 2 current keys, and under its key as
-/// its AID.
+/// An inception that sets `EO` once and lists one current key at weight 1 is accepted. Refused:
+/// the same without the trait or with it twice, as a delegated inception, with 2 current keys,
+/// and under its key as its AID.
 #[test]
 fn an_inception_is_establishment_only_with_one_key() {
     let alice = Alice::new();
@@ -144,7 +144,11 @@ fn an_inception_is_establishment_only_with_one_key() {
     );
 
     let bare = inception(&alice, Ilk::Inception, one, |d| d.traits.clear());
-    assert_eq!(refused(&kel, &bare), Rule::NotEstablishmentOnly);
+    assert_eq!(refused(&kel, &bare), Rule::Traits);
+    let twice = inception(&alice, Ilk::Inception, one, |d| {
+        d.traits.push("EO".to_owned());
+    });
+    assert_eq!(refused(&kel, &twice), Rule::Traits);
 
     let delegator = Primitive::new("E", blake3::hash(b"delegator").as_bytes()).unwrap();
     let delegated = inception(&alice, Ilk::DelegatedInception, one, |d| {

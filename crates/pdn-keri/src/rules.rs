@@ -25,8 +25,8 @@ const ESTABLISHMENT_ONLY: &str = "EO";
 pub enum Rule {
     #[error("a delegated event")]
     Delegated,
-    #[error("an inception without the establishment-only trait")]
-    NotEstablishmentOnly,
+    #[error("an inception whose traits are other than the establishment-only one, once")]
+    Traits,
     #[error("an inception whose AID is not its SAID")]
     NotSelfAddressing,
     #[error("an inception with other than one current key at weight 1")]
@@ -172,8 +172,9 @@ fn shape(subject: &Subject<'_>) -> Result<(), Rule> {
     if subject.previous.is_some() {
         return Ok(());
     }
-    if !event.traits().iter().any(|t| t == ESTABLISHMENT_ONLY) {
-        return Err(Rule::NotEstablishmentOnly);
+    // Alone: `kerita`, as keripy, takes it any number of times.
+    if event.traits() != [ESTABLISHMENT_ONLY] {
+        return Err(Rule::Traits);
     }
     if event.prefix() != event.said() {
         return Err(Rule::NotSelfAddressing);
