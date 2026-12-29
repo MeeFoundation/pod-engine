@@ -10,7 +10,8 @@ use kerita::threshold::{Threshold, Weight};
 use crate::roles::{ML_DSA_65, RecordKey, Role, RoleStatement};
 use crate::state::IdentityState;
 
-/// The bytes a KEL's events and role statements sum to at most.
+/// The bytes a KEL's events and role statements sum to at most: a starting value, not a measured
+/// one (ADR-0017 DR-13).
 pub const SIZE_LIMIT: usize = 67_108_864;
 /// The devices a role statement lists at most (ADR-0017 DR-6).
 pub const DEVICES: usize = 32;
