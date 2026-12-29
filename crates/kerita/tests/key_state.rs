@@ -256,8 +256,8 @@ fn an_events_place_is_answered_without_its_signatures() {
     let kel = identity().unwrap();
     let unsigned = Message::new(kel[3].event().clone());
     let after = |count: usize| {
-        let folded = fold(&kel[..count], &[]).unwrap();
-        KeyState::placed(Some(&folded.0), &unsigned, &folded.1)
+        let (state, accepted) = fold(&kel[..count], &[]).unwrap();
+        KeyState::placed(Some(&state), &unsigned, &accepted)
     };
     assert_eq!(after(3), Ok(()));
     assert_eq!(after(2), Err(Verdict::AwaitingPrior { sn: 2 }));
@@ -267,13 +267,13 @@ fn an_events_place_is_answered_without_its_signatures() {
         Err(Verdict::AwaitingPrior { sn: 0 })
     );
 
-    let (state, events) = fold(&kel[..3], &[]).unwrap();
+    let (state, accepted) = fold(&kel[..3], &[]).unwrap();
     let elsewhere = Event::build(
         Ilk::Rotation,
         Draft {
             prefix: Some(state.prefix().clone()),
             sn: 3,
-            prior: Some(events[1].said().clone()),
+            prior: Some(accepted[1].clone()),
             key_threshold: kel[3].event().key_threshold().cloned(),
             keys: kel[3].event().keys().to_vec(),
             next_threshold: kel[3].event().next_threshold().cloned(),
@@ -284,7 +284,7 @@ fn an_events_place_is_answered_without_its_signatures() {
     )
     .unwrap();
     assert!(matches!(
-        KeyState::placed(Some(&state), &Message::new(elsewhere), &events),
+        KeyState::placed(Some(&state), &Message::new(elsewhere), &accepted),
         Err(Verdict::Refused(Refusal::Invalid(_)))
     ));
 }
@@ -295,7 +295,7 @@ fn an_events_place_is_answered_without_its_signatures() {
 #[test]
 fn only_the_latest_event_is_confirmed() {
     let kel = identity().unwrap();
-    let (state, events) = fold(&kel[..3], &[]).unwrap();
+    let (state, accepted) = fold(&kel[..3], &[]).unwrap();
     let unreceipted = kel[3]
         .signatures()
         .iter()
@@ -303,7 +303,7 @@ fn only_the_latest_event_is_confirmed() {
             m.with_signature(s.clone())
         });
     let context = Context {
-        accepted: &events,
+        accepted: &accepted,
         validator: Validator::Witness,
         ..Context::default()
     };
@@ -325,25 +325,25 @@ fn only_the_latest_event_is_confirmed() {
 #[test]
 fn an_event_ahead_of_its_prior_waits_for_it() {
     let kel = identity().unwrap();
-    let (state, mut events) = fold(&kel[..2], &[]).unwrap();
-    let given = |state: &KeyState, events: &[Event], message: &Message| {
+    let (state, mut accepted) = fold(&kel[..2], &[]).unwrap();
+    let given = |state: &KeyState, accepted: &[Primitive], message: &Message| {
         KeyState::accept(
             Some(state),
             message,
             Context {
-                accepted: events,
+                accepted,
                 ..Context::default()
             },
         )
     };
     assert_eq!(
-        given(&state, &events, &kel[3]),
+        given(&state, &accepted, &kel[3]),
         Err(Verdict::AwaitingPrior { sn: 2 })
     );
-    let state = given(&state, &events, &kel[2]).unwrap();
+    let state = given(&state, &accepted, &kel[2]).unwrap();
     assert_eq!(state.sn(), 2);
-    events.push(kel[2].event().clone());
-    let state = given(&state, &events, &kel[3]).unwrap();
+    accepted.push(kel[2].event().said().clone());
+    let state = given(&state, &accepted, &kel[3]).unwrap();
     assert_eq!(state.sn(), 3);
 }
 
@@ -386,12 +386,12 @@ fn an_event_of_another_aid_is_refused() {
         (&identity[..3], &foreign, "a taken"),
         (std::slice::from_ref(&icp), &identity[3], "a later"),
     ] {
-        let (state, events) = fold(kel, &[]).unwrap();
+        let (state, accepted) = fold(kel, &[]).unwrap();
         let verdict = KeyState::accept(
             Some(&state),
             message,
             Context {
-                accepted: &events,
+                accepted: &accepted,
                 ..Context::default()
             },
         );

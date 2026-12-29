@@ -74,7 +74,7 @@ fn a_drafted_inception_passes_the_rules_before_receipts() {
     let state = Kel::new()
         .ask_unreceipted(&drafted.establishment(message))
         .unwrap();
-    assert_eq!(state.key_state().sn(), 0);
+    assert_eq!(state.sn(), 0);
 
     let under = |witnesses: Vec<Primitive>| {
         draft::incept(&Inception {

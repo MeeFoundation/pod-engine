@@ -121,12 +121,12 @@ fn inception(
 
 /// `kerita`, which applies none of the crate's rules, accepts `message` after `kel`.
 fn kerita_accepts(kel: &Kel, message: &Message) {
-    let state = kel.state().key_state();
+    let state = kel.state();
     let context = Context {
-        accepted: &kel.events,
+        accepted: state.accepted(),
         ..Context::default()
     };
-    assert!(KeyState::accept(Some(state), message, context).is_ok());
+    assert!(KeyState::accept(Some(state.key_state()), message, context).is_ok());
 }
 
 /// Rotation 2 as drafted is accepted: the accepted side of every refusal below.
@@ -649,7 +649,9 @@ fn a_dropped_record_key_is_never_listed_again() {
     let again = relabelled(&kel, &watch, pair);
     assert_eq!(refused(&kel, &again), Rule::RecordKeyDropped);
     let stored = kel.establishments.iter().chain([&again]);
-    assert_eq!(fold(stored), Err(Verdict::Refused(Rule::RecordKeyDropped)));
+    let (reached, verdict) = fold(None, stored).unwrap_err();
+    assert_eq!(verdict, Verdict::Refused(Rule::RecordKeyDropped));
+    assert_eq!(reached, kel.state);
     let message = receipted(signed(&watch.event, pair), &kel.witnesses(), &alice.two());
     kel.accept(watch.establishment(message));
     assert_eq!(
@@ -668,7 +670,9 @@ fn a_dropped_record_key_is_never_listed_again() {
     let again = relabelled(&kel, &lamp, pair);
     assert_eq!(refused(&kel, &again), Rule::RecordKeyDropped);
     let stored = kel.establishments.iter().chain([&again]);
-    assert_eq!(fold(stored), Err(Verdict::Refused(Rule::RecordKeyDropped)));
+    let (reached, verdict) = fold(None, stored).unwrap_err();
+    assert_eq!(verdict, Verdict::Refused(Rule::RecordKeyDropped));
+    assert_eq!(reached, kel.state);
     let message = receipted(signed(&lamp.event, pair), &kel.witnesses(), &alice.two());
     assert!(kel.ask(&lamp.establishment(message)).is_ok());
 }
@@ -836,7 +840,7 @@ fn an_event_lists_an_odd_number_of_witnesses_under_a_majority() {
         let pair: &[(&dyn Signs, u32, Option<u32>)] =
             &[(&phone, 0, Some(0)), (&laptop, 1, Some(2))];
         kel.ask_unreceipted(&Establishment::new(signed(&event, pair), statement))
-            .map(|state| state.key_state().witnesses().len())
+            .map(|state| state.witnesses().len())
     };
     assert_eq!(asked(&[], &[], 2), Ok(3));
     assert_eq!(asked(&company[..2], &[], 3), Ok(5));
@@ -877,7 +881,7 @@ fn a_broken_rule_is_refused_before_any_wait() {
 
     let (event, statement) = unsigned(&kel, |_, _| {});
     let passing = bare(&event, statement.clone(), pair);
-    assert_eq!(kel.ask_unreceipted(&passing).unwrap().key_state().sn(), 2);
+    assert_eq!(kel.ask_unreceipted(&passing).unwrap().sn(), 2);
     assert_eq!(
         kel.ask(&passing),
         Err(Verdict::Kerita(Kerita::AwaitingReceipts))
@@ -894,9 +898,9 @@ fn a_broken_rule_is_refused_before_any_wait() {
     );
 
     let alone = bare(&event, statement, &pair[..1]);
-    let waits = Err(Verdict::Kerita(Kerita::AwaitingSignatures));
-    assert_eq!(kel.ask(&alone), waits);
-    assert_eq!(kel.ask_unreceipted(&alone), waits);
+    let waits = Verdict::Kerita(Kerita::AwaitingSignatures);
+    assert_eq!(kel.ask(&alone), Err(waits.clone()));
+    assert_eq!(kel.ask_unreceipted(&alone), Err(waits));
 }
 
 /// An event that breaks a rule is refused under that rule before its signatures are read: with
@@ -941,32 +945,39 @@ fn an_event_gets_its_place_before_the_rules() {
     let again = &kel.establishments[1];
     assert_eq!(kel.ask(again), Err(Verdict::Kerita(Kerita::Duplicate)));
 
-    let rival = |sn: u128, prior: &Event| {
+    let rival = |sn: u128, prior: usize| {
         let event = changed(again.message().event(), |d| {
             d.sn = sn;
-            d.prior = Some(prior.said().clone());
+            d.prior = Some(kel.state().accepted()[prior].clone());
             d.keys = vec![key("mallory", 0).public()];
         });
         Establishment::new(Message::new(event), again.roles().clone())
     };
     assert!(matches!(
-        kel.ask(&rival(1, &kel.events[0])),
+        kel.ask(&rival(1, 0)),
         Err(Verdict::Kerita(Kerita::LikelyDuplicitous { .. }))
     ));
-    assert_eq!(refused(&kel, &rival(3, &kel.events[2])), Rule::Uncommitted);
+    assert_eq!(refused(&kel, &rival(3, 2)), Rule::Uncommitted);
 }
 
-/// A stored KEL folds to the state it was accepted into, twice alike; a rotation given before
-/// the one it follows gets `kerita`'s verdict that it waits for the prior event.
+/// A stored KEL folds to the state it was accepted into, twice alike, whether the caller lends its
+/// establishments or gives them away one by one, and that state names each accepted event by its
+/// SAID; a rotation given before the one it follows gets `kerita`'s verdict that it waits for the
+/// prior event.
 #[test]
 fn a_stored_kel_folds_to_the_state_it_was_accepted_into() {
     let alice = Alice::new();
     let kel = alice.with_tablet();
-    let (state, events) = fold(&kel.establishments).unwrap().unwrap();
-    assert_eq!(&state, kel.state());
-    assert_eq!(events, kel.events);
-    assert_eq!(fold(&kel.establishments).unwrap().unwrap().0, state);
-    assert_eq!(fold(&[]), Ok(None));
+    let state = fold(None, &kel.establishments).unwrap();
+    assert_eq!(state, kel.state);
+    assert_eq!(fold(None, kel.establishments.iter().cloned()), Ok(state));
+    let saids: Vec<_> = kel
+        .establishments
+        .iter()
+        .map(|e| e.message().event().said().clone())
+        .collect();
+    assert_eq!(kel.state().accepted(), saids);
+    assert_eq!(fold(None, Vec::<Establishment>::new()), Ok(None));
 
     let early = alice.incepted();
     assert_eq!(

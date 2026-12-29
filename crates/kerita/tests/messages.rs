@@ -132,16 +132,16 @@ fn streams_read_as_keripy_reads_them() {
         let id = vector["id"].as_str().unwrap();
         let mut rest = vector["input"]["stream"].as_str().unwrap().as_bytes();
         let mut state: Option<KeyState> = None;
-        let mut events = Vec::new();
+        let mut accepted = Vec::new();
         while let Ok((message, used)) = Message::read(rest, &LIMITS) {
             let context = Context {
-                accepted: &events,
+                accepted: &accepted,
                 ..Context::default()
             };
             let Ok(next) = KeyState::accept(state.as_ref(), &message, context) else {
                 break;
             };
-            events.push(message.event().clone());
+            accepted.push(message.event().said().clone());
             state = Some(next);
             rest = &rest[used..];
         }

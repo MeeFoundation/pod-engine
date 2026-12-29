@@ -7,6 +7,7 @@ use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 use crate::event::{DIGESTS, Event, Ilk, KEYS, Seal};
 use crate::message::Message;
@@ -72,12 +73,12 @@ pub struct KeyState {
     seals: Vec<Seal>,
 }
 
-/// What an event is checked against besides its own key state: the AID's accepted events so far
-/// and, for a delegated AID, its delegator's — both in order, the caller's to keep — and who
-/// checks it.
+/// What an event is checked against besides its own key state: the SAIDs of the AID's accepted
+/// events so far and, for a delegated AID, its delegator's accepted events — both in order, the
+/// caller's to keep — and who checks it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Context<'a> {
-    pub accepted: &'a [Event],
+    pub accepted: &'a [Primitive],
     pub delegator: &'a [Event],
     pub validator: Validator,
 }
@@ -121,7 +122,7 @@ impl KeyState {
     pub fn placed(
         state: Option<&Self>,
         message: &Message,
-        accepted: &[Event],
+        accepted: &[Primitive],
     ) -> Result<(), Verdict> {
         let event = message.event();
         if event.ilk() == Ilk::Receipt {
@@ -312,7 +313,11 @@ impl KeyState {
 }
 
 /// The verdict on an event at a position already taken, or ahead of the next one.
-fn position(state: Option<&KeyState>, message: &Message, accepted: &[Event]) -> Option<Verdict> {
+fn position(
+    state: Option<&KeyState>,
+    message: &Message,
+    accepted: &[Primitive],
+) -> Option<Verdict> {
     let event = message.event();
     let next = state.map_or(0, |s| s.sn + 1);
     if event.sn() > next {
@@ -325,9 +330,9 @@ fn position(state: Option<&KeyState>, message: &Message, accepted: &[Event]) -> 
         .ok()
         .and_then(|sn| accepted.get(sn));
     match taken {
-        Some(taken) if taken.said() == event.said() => Some(Verdict::Duplicate),
+        Some(taken) if taken == event.said() => Some(Verdict::Duplicate),
         Some(taken) => Some(Verdict::LikelyDuplicitous {
-            accepted: taken.said().clone(),
+            accepted: taken.clone(),
             rival: Box::new(message.clone()),
         }),
         None => Some(refused(
@@ -613,27 +618,28 @@ fn refused(why: &str) -> Verdict {
 }
 
 /// The key state a KEL's messages fold to, each accepted in turn as by [`Validator::Remote`], with
-/// the accepted events; the first message that is not accepted stops the fold with its verdict.
-/// A controller or a witness folds its KEL through [`KeyState::accept`], each event checked as
-/// it was.
-pub fn fold<'m>(
-    messages: impl IntoIterator<Item = &'m Message>,
+/// the accepted events' SAIDs; the first message that is not accepted stops the fold with its
+/// verdict. A message given by value is dropped before the next one is taken. A controller or a
+/// witness folds its KEL through [`KeyState::accept`], each event checked as it was.
+pub fn fold<M: Borrow<Message>>(
+    messages: impl IntoIterator<Item = M>,
     delegator: &[Event],
-) -> Result<(KeyState, Vec<Event>), Verdict> {
-    let (state, events) = messages.into_iter().try_fold(
+) -> Result<(KeyState, Vec<Primitive>), Verdict> {
+    let (state, accepted) = messages.into_iter().try_fold(
         (None::<KeyState>, Vec::new()),
-        |(state, mut events), message| {
+        |(state, mut accepted), message| {
+            let message = message.borrow();
             let context = Context {
-                accepted: &events,
+                accepted: &accepted,
                 delegator,
                 validator: Validator::Remote,
             };
             let next = KeyState::accept(state.as_ref(), message, context)?;
-            events.push(message.event().clone());
-            Ok::<_, Verdict>((Some(next), events))
+            accepted.push(message.event().said().clone());
+            Ok::<_, Verdict>((Some(next), accepted))
         },
     )?;
     state
-        .map(|s| (s, events))
+        .map(|s| (s, accepted))
         .ok_or_else(|| Verdict::Refused(Refusal::Invalid("an empty KEL".to_owned())))
 }

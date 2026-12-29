@@ -1,10 +1,12 @@
 //! An identity's state after its latest accepted establishment event, and the 2 questions an
 //! establishment that follows it is asked. Spec: `pdn-keri/validation`.
 
+use std::borrow::Borrow;
 use std::collections::BTreeSet;
 
 use kerita::event::Event;
 use kerita::message::Message;
+use kerita::primitive::Primitive;
 use kerita::state::{Context, KeyState, Validator, receipted};
 
 use crate::establishment::Establishment;
@@ -22,45 +24,50 @@ pub enum Verdict {
     Refused(Rule),
 }
 
+/// What the next establishment is checked against, and all of the KEL its validator keeps in
+/// memory: of the accepted events themselves only their SAIDs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityState {
     key_state: KeyState,
     roles: RoleStatement,
+    accepted: Vec<Primitive>,
     dropped: BTreeSet<RecordKey>,
     size: usize,
 }
 
 impl IdentityState {
-    /// The state `establishment` reaches once receipted, under every rule that reads no
+    /// The key state `establishment` reaches once receipted, under every rule that reads no
     /// receipt: what a witness asks before it receipts, and a signer of a draft.
     pub fn before_receipts(
         state: Option<&Self>,
         establishment: &Establishment,
-        accepted: &[Event],
-    ) -> Result<Self, Verdict> {
-        let next = Self::passed(state, establishment, accepted)?;
-        Ok(next.after(dropped(state)))
+    ) -> Result<KeyState, Verdict> {
+        Ok(Self::passed(state, establishment)?.key_state)
     }
 
-    /// The state after `establishment`, under every rule, the receipt rules among them.
-    pub fn accept(
-        state: Option<&Self>,
+    /// The state after `establishment`, under every rule, the receipt rules among them. An
+    /// establishment that is refused or waits hands `state` back unchanged, with the verdict.
+    #[allow(
+        clippy::result_large_err,
+        reason = "the state is as large when it advances"
+    )]
+    pub fn advance(
+        state: Option<Self>,
         establishment: &Establishment,
-        accepted: &[Event],
-    ) -> Result<Self, Verdict> {
-        let next = Self::receipted(state, establishment, accepted)?;
-        Ok(next.after(dropped(state)))
+    ) -> Result<Self, (Option<Self>, Verdict)> {
+        match Self::receipted(state.as_ref(), establishment) {
+            Ok(next) => Ok(next.after(state)),
+            Err(verdict) => Err((state, verdict)),
+        }
     }
 
-    /// As [`Self::before_receipts`], with the record keys this establishment drops alone.
-    fn passed(
-        state: Option<&Self>,
-        establishment: &Establishment,
-        accepted: &[Event],
-    ) -> Result<Self, Verdict> {
+    /// The state under the rules before receipts, holding of the KEL's history what this event
+    /// adds alone.
+    fn passed(state: Option<&Self>, establishment: &Establishment) -> Result<Self, Verdict> {
         let message = establishment.message();
         let event = message.event();
         let before = state.map(Self::key_state);
+        let accepted = state.map_or(&[][..], Self::accepted);
         // The place first: a rule read against another event than the previous one says nothing.
         KeyState::placed(before, message, accepted).map_err(Verdict::Kerita)?;
         let passed = rules::check(&Subject {
@@ -83,18 +90,15 @@ impl IdentityState {
         Ok(Self {
             key_state,
             roles: establishment.roles().clone(),
+            accepted: vec![event.said().clone()],
             dropped: passed.dropped,
             size: passed.size,
         })
     }
 
-    /// As [`Self::accept`], with the record keys this establishment drops alone.
-    fn receipted(
-        state: Option<&Self>,
-        establishment: &Establishment,
-        accepted: &[Event],
-    ) -> Result<Self, Verdict> {
-        let next = Self::passed(state, establishment, accepted)?;
+    /// As [`Self::passed`], under every rule.
+    fn receipted(state: Option<&Self>, establishment: &Establishment) -> Result<Self, Verdict> {
+        let next = Self::passed(state, establishment)?;
         let message = establishment.message();
         next.key_state
             .confirmed(message, &[])
@@ -107,11 +111,24 @@ impl IdentityState {
         }
     }
 
-    /// The state with the record keys dropped before it beside its own.
-    fn after(mut self, mut before: BTreeSet<RecordKey>) -> Self {
-        before.extend(core::mem::take(&mut self.dropped));
-        self.dropped = before;
-        self
+    /// The state with the history of `before` ahead of its own, moved: a copy for each event is
+    /// quadratic in the KEL.
+    fn after(self, before: Option<Self>) -> Self {
+        let Some(Self {
+            mut accepted,
+            mut dropped,
+            ..
+        }) = before
+        else {
+            return self;
+        };
+        accepted.extend(self.accepted);
+        dropped.extend(self.dropped);
+        Self {
+            accepted,
+            dropped,
+            ..self
+        }
     }
 
     pub fn key_state(&self) -> &KeyState {
@@ -121,6 +138,11 @@ impl IdentityState {
     /// The role statement of the latest accepted event: the roles of its next keys.
     pub fn roles(&self) -> &RoleStatement {
         &self.roles
+    }
+
+    /// The accepted events' SAIDs, each at its event's sequence number.
+    pub fn accepted(&self) -> &[Primitive] {
+        &self.accepted
     }
 
     /// The record keys rotations dropped, which no later role statement lists.
@@ -134,26 +156,23 @@ impl IdentityState {
     }
 }
 
-/// The identity state a KEL's establishments fold to, each accepted in turn under every rule,
-/// with the accepted events; the first that is not accepted stops the fold with its verdict.
-pub fn fold<'e>(
-    establishments: impl IntoIterator<Item = &'e Establishment>,
-) -> Result<Option<(IdentityState, Vec<Event>)>, Verdict> {
-    establishments.into_iter().try_fold(
-        None::<(IdentityState, Vec<Event>)>,
-        |folded, establishment| {
-            let (state, mut events) = folded.map_or((None, Vec::new()), |(s, e)| (Some(s), e));
-            let next = IdentityState::receipted(state.as_ref(), establishment, &events)?;
-            events.push(establishment.message().event().clone());
-            // The dropped keys move along: a copy for each event is quadratic in the KEL.
-            let before = state.map(|s| s.dropped).unwrap_or_default();
-            Ok(Some((next.after(before), events)))
-        },
-    )
-}
-
-fn dropped(state: Option<&IdentityState>) -> BTreeSet<RecordKey> {
-    state.map(|s| s.dropped.clone()).unwrap_or_default()
+/// The state after `establishments`, each taken in turn from `state` on by
+/// [`IdentityState::advance`]; the first that is refused or waits stops the fold, which hands back
+/// the state it reached with that verdict. An establishment given by value is dropped before the
+/// next one is taken.
+#[allow(
+    clippy::result_large_err,
+    reason = "the state is as large when the fold ends"
+)]
+pub fn fold<E: Borrow<Establishment>>(
+    state: Option<IdentityState>,
+    establishments: impl IntoIterator<Item = E>,
+) -> Result<Option<IdentityState>, (Option<IdentityState>, Verdict)> {
+    establishments
+        .into_iter()
+        .try_fold(state, |state, establishment| {
+            IdentityState::advance(state, establishment.borrow()).map(Some)
+        })
 }
 
 /// For each current key of a rotation, the previous next-key slot its signature exposes: a key
@@ -239,7 +258,7 @@ mod tests {
         })
         .unwrap();
         let inception = signed(&inception, &first);
-        let mut state = IdentityState::before_receipts(None, &inception, &[]).unwrap();
+        let mut state = IdentityState::passed(None, &inception).unwrap();
         assert_eq!(state.size(), inception.size());
 
         let signer = [Signer {
@@ -249,10 +268,8 @@ mod tests {
         }];
         let rotate = |state: &IdentityState| draft::rotate(state, &signer, &[]);
         let rotation = signed(&rotate(&state).unwrap(), &second);
-        let accepted = [inception.message().event().clone()];
         let ask = |state: &IdentityState| {
-            IdentityState::before_receipts(Some(state), &rotation, &accepted)
-                .map(|next| next.size())
+            IdentityState::passed(Some(state), &rotation).map(|next| next.size())
         };
 
         state.size = 67_108_864 - rotation.size();

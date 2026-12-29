@@ -10,6 +10,7 @@ use ed25519_dalek::Signer as _;
 use kerita::event::{Draft, Event, Limits};
 use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Primitive};
+use kerita::state::KeyState;
 use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
 use pdn_keri::draft::{self, Act, Drafted, Inception, Signer};
 use pdn_keri::establishment::Establishment;
@@ -198,11 +199,10 @@ pub fn fields(event: &Event) -> Draft {
     }
 }
 
-/// A KEL as a validator holds it: its establishments, the events accepted, and the state.
+/// A KEL as a validator holds it: its establishments, and the state they fold to.
 #[derive(Clone)]
 pub struct Kel {
     pub establishments: Vec<Establishment>,
-    pub events: Vec<Event>,
     pub state: Option<IdentityState>,
 }
 
@@ -210,7 +210,6 @@ impl Kel {
     pub fn new() -> Self {
         Self {
             establishments: Vec::new(),
-            events: Vec::new(),
             state: None,
         }
     }
@@ -219,26 +218,29 @@ impl Kel {
         self.state.as_ref().unwrap()
     }
 
-    /// The verdict on `establishment` under every rule, the KEL left as it is.
+    /// The verdict on `establishment` under every rule, the KEL left as it is, and the state
+    /// handed back beside every refusal and wait held to the one given.
     pub fn ask(&self, establishment: &Establishment) -> Result<IdentityState, Verdict> {
-        IdentityState::accept(self.state.as_ref(), establishment, &self.events)
+        IdentityState::advance(self.state.clone(), establishment).map_err(|(state, verdict)| {
+            assert_eq!(state, self.state, "{verdict:?} hands back another state");
+            verdict
+        })
     }
 
     /// The verdict on `establishment` under the rules before receipts.
-    pub fn ask_unreceipted(&self, establishment: &Establishment) -> Result<IdentityState, Verdict> {
-        IdentityState::before_receipts(self.state.as_ref(), establishment, &self.events)
+    pub fn ask_unreceipted(&self, establishment: &Establishment) -> Result<KeyState, Verdict> {
+        IdentityState::before_receipts(self.state.as_ref(), establishment)
     }
 
-    /// Takes `establishment` in, holding the state the rules before receipts promise to the one
-    /// every rule reaches.
+    /// Takes `establishment` in, holding the key state the rules before receipts promise to the
+    /// one every rule reaches.
     pub fn accept(&mut self, establishment: Establishment) {
         let next = self.ask(&establishment).unwrap();
         assert_eq!(
             self.ask_unreceipted(&establishment).as_ref(),
-            Ok(&next),
-            "the 2 questions reach different states"
+            Ok(next.key_state()),
+            "the 2 questions reach different key states"
         );
-        self.events.push(establishment.message().event().clone());
         self.establishments.push(establishment);
         self.state = Some(next);
     }
