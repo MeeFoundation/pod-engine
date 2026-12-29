@@ -6,8 +6,7 @@ use std::collections::BTreeSet;
 use kerita::event::Event;
 use kerita::message::Message;
 use kerita::primitive::Primitive;
-use kerita::signature;
-use kerita::state::{Context, KeyState, Validator};
+use kerita::state::{Context, KeyState, Validator, receipted};
 
 use crate::establishment::Establishment;
 use crate::roles::{RecordKey, RoleStatement};
@@ -61,8 +60,14 @@ impl IdentityState {
         accepted: &[Event],
     ) -> Result<Self, Verdict> {
         let message = establishment.message();
-        // As a witness's, so that a broken rule is refused whatever receipts the event lacks.
-        let key_state = asked(state, message, accepted, Validator::Witness)?;
+        let context = Context {
+            accepted,
+            delegator: &[],
+            // So that a broken rule is refused whatever receipts the event lacks.
+            validator: Validator::Witness,
+        };
+        let key_state = KeyState::accept(state.map(Self::key_state), message, context)
+            .map_err(Verdict::Kerita)?;
         let exposed = exposed(state, message.event(), &key_state)?;
         let passed = rules::check(&Subject {
             previous: state,
@@ -87,7 +92,9 @@ impl IdentityState {
     ) -> Result<Self, Verdict> {
         let next = Self::passed(state, establishment, accepted)?;
         let message = establishment.message();
-        asked(state, message, accepted, Validator::Remote)?;
+        next.key_state
+            .confirmed(message, &[])
+            .map_err(Verdict::Kerita)?;
         match state {
             Some(previous) if !previous_receipted(message, &next.key_state, previous) => {
                 Err(Verdict::AwaitingPreviousReceipts)
@@ -145,20 +152,6 @@ fn dropped(state: Option<&IdentityState>) -> BTreeSet<RecordKey> {
     state.map(|s| s.dropped.clone()).unwrap_or_default()
 }
 
-fn asked(
-    state: Option<&IdentityState>,
-    message: &Message,
-    accepted: &[Event],
-    validator: Validator,
-) -> Result<KeyState, Verdict> {
-    let context = Context {
-        accepted,
-        delegator: &[],
-        validator,
-    };
-    KeyState::accept(state.map(IdentityState::key_state), message, context).map_err(Verdict::Kerita)
-}
-
 /// For each current key of a rotation, the previous next-key slot its signature exposes: a key
 /// that has not signed leaves the rotation waiting, and one under no commitment that signs
 /// refuses it. A committed key whose signature exposes nothing has not signed.
@@ -196,37 +189,18 @@ fn exposed(
     Ok(slots)
 }
 
-/// Whether the witnesses whose receipts `message` carries hold a majority of the previous list:
-/// by an indexed signature into the list the event sets, or by a couple, each witness once. A
-/// couple under an AID the previous list does not hold is not verified.
+/// Whether the witnesses whose receipts `message` carries hold a majority of the previous list.
 fn previous_receipted(message: &Message, next: &KeyState, previous: &IdentityState) -> bool {
     let event = message.event();
+    let previous = &previous.key_state;
     // One list under one majority (`Rule::WitnessThreshold`): `kerita`'s count answers for both.
-    if event.cuts().is_empty() && event.adds().is_empty() {
-        return true;
-    }
-    let text = event.text().as_bytes();
-    let list = texts(previous.key_state.witnesses());
-    let indexed = message.witness_signatures().iter().filter_map(|s| {
-        usize::try_from(s.index())
-            .ok()
-            .and_then(|index| next.witnesses().get(index))
-            .filter(|w| list.contains(w.to_text()) && signature::indexed_verifies(w, text, s))
-    });
-    let counted: BTreeSet<&str> = indexed.map(Primitive::to_text).collect();
-    let coupled = message
-        .receipts()
-        .iter()
-        .fold(counted, |mut counted, (witness, signed)| {
-            if list.contains(witness.to_text())
-                && !counted.contains(witness.to_text())
-                && signature::plain_verifies(witness, text, signed)
-            {
-                counted.insert(witness.to_text());
-            }
-            counted
-        });
-    u128::try_from(coupled.len()).is_ok_and(|n| n >= previous.key_state.witness_threshold())
+    event.cuts().is_empty() && event.adds().is_empty()
+        || receipted(
+            message,
+            next.witnesses(),
+            previous.witnesses(),
+            previous.witness_threshold(),
+        )
 }
 
 fn texts(items: &[Primitive]) -> BTreeSet<&str> {

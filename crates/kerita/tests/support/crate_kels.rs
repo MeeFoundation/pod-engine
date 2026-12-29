@@ -815,6 +815,50 @@ pub fn foreign_rotation() -> Result<(Message, Message), Refusal> {
     ))
 }
 
+/// An inception that commits to one key in 2 slots under next threshold 2, and the rotation to
+/// that key, which signs it once for each slot.
+pub fn committed_twice() -> Result<(Message, Message), Refusal> {
+    let keys = keys("committed-twice", 3)?;
+    let next = at(&keys, 1)?.digest()?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        next_threshold: Some(Threshold::Count(2)),
+        next_digests: vec![next.clone(), next],
+        ..d
+    })?;
+    let rot = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| d)?;
+    Ok((
+        signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?,
+        signed(
+            &rot,
+            &[(at(&keys, 1)?, 0, Some(0)), (at(&keys, 1)?, 0, Some(1))],
+        )?,
+    ))
+}
+
+/// An event of a delegator that approves a delegated inception, the inception, and an
+/// interaction event of the delegated AID, which no event of the delegator approves.
+pub fn delegated_interaction() -> Result<(Event, Message, Message), Refusal> {
+    let keys = keys("interacting", 2)?;
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| d)?;
+    let (dip, key) = device("interacting-delegate", icp.prefix())?;
+    let following = |of: &Event, seals: Vec<Seal>| {
+        let draft = Draft {
+            prefix: Some(of.prefix().clone()),
+            sn: 1,
+            prior: Some(of.said().clone()),
+            seals,
+            ..Draft::default()
+        };
+        Event::build(Ilk::Interaction, draft)
+    };
+    let ixn = following(&dip, vec![anchored(1)?])?;
+    Ok((
+        following(&icp, vec![seal(&dip)])?,
+        signed(&dip, &[(&key, 0, Some(0))])?,
+        signed(&ixn, &[(&key, 0, Some(0))])?,
+    ))
+}
+
 /// `text` when `event`'s text holds it, so that an edit of it cannot miss.
 fn held<'a>(event: &Event, text: &'a str) -> Result<&'a str, Refusal> {
     if event.text().contains(text) {

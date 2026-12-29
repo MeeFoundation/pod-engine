@@ -120,9 +120,35 @@ impl KeyState {
         if let Some(verdict) = position(state, message, context.accepted) {
             return Err(verdict);
         }
-        match state {
-            None => incept(message, context),
-            Some(state) => state.advance(message, context),
+        let next = match state {
+            None => incept(message),
+            Some(state) => state.advance(message),
+        }?;
+        if context.validator == Validator::Remote {
+            next.confirmed(message, context.delegator)?;
+        }
+        Ok(next)
+    }
+
+    /// What a [`Validator::Remote`] asks beyond a [`Validator::Witness`] of the event this key
+    /// state is after: the receipts `message` carries, then the approval in the `delegator`'s
+    /// events. The signatures are not verified again.
+    pub fn confirmed(&self, message: &Message, delegator: &[Event]) -> Result<(), Verdict> {
+        let event = message.event();
+        if event.said() != &self.said {
+            return Err(refused("another event than the latest accepted one"));
+        }
+        if !receipted(
+            message,
+            &self.witnesses,
+            &self.witnesses,
+            self.witness_threshold,
+        ) {
+            return Err(Verdict::AwaitingReceipts);
+        }
+        match &self.delegator {
+            Some(by) if event.ilk() != Ilk::Interaction => approved(event, by, delegator),
+            _ => Ok(()),
         }
     }
 
@@ -185,7 +211,7 @@ impl KeyState {
         &self.seals
     }
 
-    fn advance(&self, message: &Message, context: Context<'_>) -> Result<Self, Verdict> {
+    fn advance(&self, message: &Message) -> Result<Self, Verdict> {
         let event = message.event();
         // keripy's `transferable`: a non-transferable prefix commits to no next key either.
         if self.next_digests.is_empty() {
@@ -199,15 +225,18 @@ impl KeyState {
                 if self.establishment_only {
                     return Err(refused("an interaction event in an establishment-only KEL"));
                 }
-                let verified = signed(message, &self.keys, &self.key_threshold, &self.witnesses)?;
-                if context.validator == Validator::Remote {
-                    receipted(message, &self.witnesses, self.witness_threshold)?;
-                }
+                let signed = signed(
+                    message,
+                    &self.keys,
+                    &self.key_threshold,
+                    &self.witnesses,
+                    |_, _| None,
+                )?;
                 Ok(Self {
                     sn: event.sn(),
                     said: event.said().clone(),
                     ilk: event.ilk(),
-                    signers: slots(&verified, |_| None),
+                    signers: signed.slots,
                     seals: event.seals().to_vec(),
                     ..self.clone()
                 })
@@ -225,26 +254,15 @@ impl KeyState {
                 let witnesses = rotated(&self.witnesses, event.cuts(), event.adds())?;
                 let witness_threshold = event.witness_threshold().unwrap_or(0);
                 bounded(witness_threshold, &witnesses)?;
-                let verified = signed(message, event.keys(), &key_threshold, &witnesses)?;
-                let exposed =
-                    |v: &Verified| v.ondex.and_then(|o| self.exposes(event.keys(), v.index, o));
-                let slots_exposed: Vec<usize> = verified
-                    .iter()
-                    .filter_map(exposed)
-                    .filter_map(|o| usize::try_from(o).ok())
-                    .collect();
-                if !self.next_threshold.met_by(&slots_exposed) {
+                let signed = signed(
+                    message,
+                    event.keys(),
+                    &key_threshold,
+                    &witnesses,
+                    |index, ondex| self.exposes(event.keys(), index, ondex),
+                )?;
+                if !self.next_threshold.met_by(&signed.exposed()) {
                     return Err(Verdict::AwaitingSignatures);
-                }
-                if context.validator == Validator::Remote {
-                    receipted(message, &witnesses, witness_threshold)?;
-                }
-                if let Some(delegator) = self
-                    .delegator
-                    .as_ref()
-                    .filter(|_| context.validator == Validator::Remote)
-                {
-                    approved(event, delegator, context.delegator)?;
                 }
                 Ok(Self {
                     sn: event.sn(),
@@ -256,7 +274,7 @@ impl KeyState {
                     next_threshold,
                     witnesses,
                     witness_threshold,
-                    signers: slots(&verified, exposed),
+                    signers: signed.slots,
                     seals: event.seals().to_vec(),
                     ..self.clone()
                 })
@@ -300,7 +318,7 @@ fn position(state: Option<&KeyState>, message: &Message, accepted: &[Event]) -> 
     }
 }
 
-fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> {
+fn incept(message: &Message) -> Result<KeyState, Verdict> {
     let event = message.event();
     if !event.ilk().is_inception() {
         return Err(Verdict::AwaitingPrior { sn: 0 });
@@ -319,17 +337,9 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
     }
     let witness_threshold = event.witness_threshold().unwrap_or(0);
     bounded(witness_threshold, &witnesses)?;
-    let verified = signed(message, event.keys(), &key_threshold, &witnesses)?;
-    if context.validator == Validator::Remote {
-        receipted(message, &witnesses, witness_threshold)?;
-    }
-    let delegator = event.delegator().cloned();
-    if let Some(delegator) = delegator
-        .as_ref()
-        .filter(|_| context.validator == Validator::Remote)
-    {
-        approved(event, delegator, context.delegator)?;
-    }
+    let signed = signed(message, event.keys(), &key_threshold, &witnesses, |_, _| {
+        None
+    })?;
     Ok(KeyState {
         prefix: event.prefix().clone(),
         sn: 0,
@@ -342,8 +352,8 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
         witnesses,
         witness_threshold,
         establishment_only,
-        delegator,
-        signers: slots(&verified, |_| None),
+        delegator: event.delegator().cloned(),
+        signers: signed.slots,
         seals: event.seals().to_vec(),
     })
 }
@@ -430,94 +440,139 @@ fn texts(items: &[Primitive]) -> BTreeSet<&str> {
     items.iter().map(Primitive::to_text).collect()
 }
 
-/// A controller's signature that verifies under the key at its index, with the prior next-key
-/// index its code claims.
-struct Verified {
-    index: u32,
-    ondex: Option<u32>,
+/// The keys whose signatures verify, one slot each in the order the signatures came, and every
+/// prior next-key slot each of them exposes.
+#[derive(Default)]
+struct Signed {
+    slots: Vec<Slot>,
+    places: BTreeMap<u32, usize>,
+    exposures: BTreeSet<(u32, u32)>,
 }
 
-/// The signatures that verify under `keys`, once they meet `threshold`; a witness whose prefix is
-/// no key refuses the event once a signature verifies, where keripy refuses it.
+impl Signed {
+    /// Counts a signature that verifies: a copy, or the same signature under another code, adds
+    /// no slot.
+    fn count(&mut self, index: u32, exposed: Option<u32>) {
+        self.exposures.extend(exposed.map(|o| (index, o)));
+        let place = *self.places.entry(index).or_insert(self.slots.len());
+        match self.slots.get_mut(place) {
+            Some(slot) => slot.exposed = slot.exposed.or(exposed),
+            None => self.slots.push(Slot { index, exposed }),
+        }
+    }
+
+    fn indices(&self) -> Vec<usize> {
+        positions(self.places.keys())
+    }
+
+    /// The prior next-key slots exposed.
+    fn exposed(&self) -> Vec<usize> {
+        positions(self.exposures.iter().map(|(_, slot)| slot))
+    }
+}
+
+fn positions<'i>(indices: impl IntoIterator<Item = &'i u32>) -> Vec<usize> {
+    indices
+        .into_iter()
+        .filter_map(|&index| usize::try_from(index).ok())
+        .collect()
+}
+
+/// The keys whose signatures verify, once they meet `threshold`; `exposes` answers the prior
+/// next-key slot a key's index and the one its signature claims expose. A witness whose prefix
+/// is no key refuses the event once a signature verifies, where keripy refuses it.
 fn signed(
     message: &Message,
     keys: &[Primitive],
     threshold: &Threshold,
     witnesses: &[Primitive],
-) -> Result<Vec<Verified>, Verdict> {
+    exposes: impl Fn(u32, u32) -> Option<u32>,
+) -> Result<Signed, Verdict> {
     let text = message.event().text().as_bytes();
-    let verified: Vec<Verified> = message
+    let signed = message
         .signatures()
         .iter()
-        .filter(|s| key_at(keys, s).is_some_and(|key| signature::indexed_verifies(key, text, s)))
-        .map(|s| Verified {
-            index: s.index(),
-            ondex: s.ondex(),
-        })
-        .collect();
-    if verified.is_empty() {
+        .fold(Signed::default(), |mut signed, s| {
+            let index = s.index();
+            let slot = || s.ondex().and_then(|ondex| exposes(index, ondex));
+            // Each verification hashes the whole text, so a signature that could add nothing is
+            // not verified. Only one that verified rules another out, and only for the slots it
+            // exposed: a relay may put a bad copy first, or one that names no prior slot.
+            let adds = !signed.places.contains_key(&index)
+                || slot().is_some_and(|slot| !signed.exposures.contains(&(index, slot)));
+            if adds && key_at(keys, s).is_some_and(|key| signature::indexed_verifies(key, text, s))
+            {
+                signed.count(index, slot());
+            }
+            signed
+        });
+    if signed.slots.is_empty() {
         return Err(refused("no signature that verifies"));
     }
     if !witnesses.iter().all(|w| KEYS.contains(&w.code())) {
         return Err(refused("a witness whose prefix is no key"));
     }
-    let indices: Vec<usize> = verified
-        .iter()
-        .filter_map(|s| usize::try_from(s.index).ok())
-        .collect();
-    if !threshold.met_by(&indices) {
+    if !threshold.met_by(&signed.indices()) {
         return Err(Verdict::AwaitingSignatures);
     }
-    Ok(verified)
-}
-
-/// One slot per signing index, in the order the signatures came: a copy of a signature, or the
-/// same signature under another code, adds no slot.
-fn slots(verified: &[Verified], exposed: impl Fn(&Verified) -> Option<u32>) -> Vec<Slot> {
-    let mut places = BTreeMap::new();
-    verified.iter().fold(Vec::new(), |mut slots: Vec<Slot>, v| {
-        let place = *places.entry(v.index).or_insert(slots.len());
-        match slots.get_mut(place) {
-            Some(slot) => slot.exposed = slot.exposed.or_else(|| exposed(v)),
-            None => slots.push(Slot {
-                index: v.index,
-                exposed: exposed(v),
-            }),
-        }
-        slots
-    })
+    Ok(signed)
 }
 
 fn key_at<'k>(keys: &'k [Primitive], signature: &IndexedSignature) -> Option<&'k Primitive> {
     keys.get(usize::try_from(signature.index()).ok()?)
 }
 
-/// Enough of the listed witnesses receipted the event: by an indexed signature into the list, or
-/// by a receipt couple naming one of them.
-fn receipted(message: &Message, witnesses: &[Primitive], threshold: u128) -> Result<(), Verdict> {
+/// Whether at least `threshold` witnesses of the list `counted` receipted the event of `message`,
+/// by an indexed signature into the list `indexed` or by a receipt couple. The 2 lists are one for
+/// the event's own receipts, and differ for a rule over another list, such as the previous one.
+pub fn receipted(
+    message: &Message,
+    indexed: &[Primitive],
+    counted: &[Primitive],
+    threshold: u128,
+) -> bool {
+    let Ok(needed) = usize::try_from(threshold) else {
+        return false;
+    };
     let text = message.event().text().as_bytes();
-    let listed = texts(witnesses);
-    let mut receiptors: Vec<&Primitive> = message
+    let counted = texts(counted);
+    let signatures = message
         .witness_signatures()
         .iter()
-        .filter_map(|s| key_at(witnesses, s).filter(|w| signature::indexed_verifies(w, text, s)))
-        .chain(
-            message
-                .receipts()
-                .iter()
-                .filter(|(w, s)| {
-                    listed.contains(w.to_text()) && signature::plain_verifies(w, text, s)
-                })
-                .map(|(w, _)| w),
-        )
-        .collect();
+        .filter_map(|s| key_at(indexed, s).map(|w| (w, Receipt::Indexed(s))));
+    let couples = message
+        .receipts()
+        .iter()
+        .map(|(w, s)| (w, Receipt::Couple(s)));
     // A witness counts once under however many codes its receipt comes; keripy counts each code.
-    receiptors.sort_by(|a, b| a.to_text().cmp(b.to_text()));
-    receiptors.dedup();
-    if u128::try_from(receiptors.len()).is_ok_and(|n| n >= threshold) {
-        Ok(())
-    } else {
-        Err(Verdict::AwaitingReceipts)
+    // Neither a second receipt of one nor any past the threshold is verified.
+    let mut receiptors = BTreeSet::new();
+    signatures
+        .chain(couples)
+        .filter(|(witness, receipt)| {
+            let name = witness.to_text();
+            counted.contains(name)
+                && !receiptors.contains(name)
+                && receipt.verifies(witness, text)
+                && receiptors.insert(name)
+        })
+        .take(needed)
+        .count()
+        == needed
+}
+
+/// The 2 forms a witness's receipt comes in.
+enum Receipt<'m> {
+    Indexed(&'m IndexedSignature),
+    Couple(&'m Primitive),
+}
+
+impl Receipt<'_> {
+    fn verifies(&self, witness: &Primitive, text: &[u8]) -> bool {
+        match self {
+            Self::Indexed(s) => signature::indexed_verifies(witness, text, s),
+            Self::Couple(s) => signature::plain_verifies(witness, text, s),
+        }
     }
 }
 
