@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use kerita::event::{Event, Seal};
 use kerita::primitive::{Primitive, Refusal};
 
+use crate::draft::KeyCommitment;
 use crate::roles::{Device, RecordKey, Recovery, Role, RoleStatement};
 use crate::rules;
 use crate::state::IdentityState;
@@ -21,7 +22,9 @@ pub struct CoSigner {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Changes {
-    pub linked: Vec<Device>,
+    /// Each with the digest of its next key: with the record key, what the code that approves a
+    /// linking is derived from.
+    pub linked: Vec<(Device, Primitive)>,
     pub revoked: Vec<Device>,
     /// Devices that stay and whose next-key digest differs although their key does not sign: the
     /// rules refuse such a rotation (`Rule::Recommitted`).
@@ -39,15 +42,23 @@ pub struct Changes {
 impl Changes {
     /// The changes of `rotation` whether or not it passes the rules; refused for a rotation that
     /// does not follow `previous` or does not anchor `roles`.
+    ///
+    /// `own` is the reader's record key in `rotation` and the next key it made; `rotation` is
+    /// refused unless it commits that one entry to that key, which no other party can check. None
+    /// for a reader without an entry: the external co-signer, or a device that leaves.
     pub fn read(
         previous: &IdentityState,
         rotation: &Event,
         roles: &RoleStatement,
+        own: Option<(&RecordKey, &KeyCommitment)>,
     ) -> Result<Self, Refusal> {
         paired(previous, rotation, roles)?;
         let state = previous.key_state();
         let before = entries(state.next_digests(), previous.roles());
         let after = entries(rotation.next_digests(), roles);
+        if let Some((record_key, next)) = own {
+            committed(&after, record_key, next)?;
+        }
         let signing = rotation
             .keys()
             .iter()
@@ -61,10 +72,10 @@ impl Changes {
                 .filter_map(|(_, role)| role.record_key())
                 .collect();
             from.iter()
-                .filter_map(|(_, role)| role.record_key())
-                .filter(|key| !listed.contains(key))
-                .map(device)
-                .collect::<Result<Vec<_>, _>>()
+                .filter_map(|(digest, role)| Some((role.record_key()?, *digest)))
+                .filter(|(key, _)| !listed.contains(key))
+                .map(|(key, digest)| Ok((device(key)?, digest.clone())))
+                .collect::<Result<Vec<_>, Refusal>>()
         };
         let recommitted = rules::recommitted(previous, rotation, roles)
             .into_iter()
@@ -78,7 +89,10 @@ impl Changes {
         let co_signer_before = co_signer(&before);
         Ok(Self {
             linked: devices(&after, &before)?,
-            revoked: devices(&before, &after)?,
+            revoked: devices(&before, &after)?
+                .into_iter()
+                .map(|(device, _)| device)
+                .collect(),
             recommitted,
             witnesses_added: rotation.adds().to_vec(),
             witnesses_removed: rotation.cuts().to_vec(),
@@ -131,6 +145,27 @@ fn paired(
         ));
     }
     Ok(())
+}
+
+/// Refuses a rotation that holds other than one entry under `record_key`, or another next key
+/// there than `next`.
+fn committed(
+    after: &[Entry<'_>],
+    record_key: &RecordKey,
+    next: &KeyCommitment,
+) -> Result<(), Refusal> {
+    let held: Vec<&Primitive> = after
+        .iter()
+        .filter(|(_, role)| role.record_key() == Some(record_key))
+        .map(|(digest, _)| *digest)
+        .collect();
+    if held == [next.digest()] {
+        Ok(())
+    } else {
+        Err(Refusal::Invalid(
+            "a rotation that does not commit the reader's entry to the next key it made".to_owned(),
+        ))
+    }
 }
 
 type Entry<'a> = (&'a Primitive, &'a Role);
