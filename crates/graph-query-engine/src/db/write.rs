@@ -235,7 +235,7 @@ pub(crate) fn write_key(
         partition,
         kind,
         record_key,
-        rows,
+        revision,
         fingerprint,
     } = *key;
     remove_key(conn, partition, kind, record_key)?;
@@ -261,7 +261,7 @@ pub(crate) fn write_key(
             ("zone", s(&zone)),
             ("kind", s(kind)),
             ("record", s(record_key)),
-            ("revision", opt(rows.revision.as_deref())),
+            ("revision", opt(revision)),
             ("fingerprint", s(fingerprint)),
         ],
     )?;

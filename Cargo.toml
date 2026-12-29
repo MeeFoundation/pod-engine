@@ -12,6 +12,7 @@ members = [
   "crates/pdn-node-http", # thin HTTP host embedding one runtime
   "crates/pdn-mobile",    # uniffi facade: the host a phone embeds
   "crates/graph-query-engine", # the only way to the graph database, LadybugDB behind it
+  "crates/pod-tools",     # pod-tools: notes over mergeable-documents, Info's claims
   "crates/test-utils",    # shared scenario-test plumbing (dev-dependency only)
 ]
 exclude = [

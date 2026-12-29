@@ -149,6 +149,7 @@ pub fn ontology(kind: &str) -> ToolOntology {
     };
     ToolOntology {
         kind: kind.into(),
+        version: "1.0".into(),
         types,
         relations,
     }

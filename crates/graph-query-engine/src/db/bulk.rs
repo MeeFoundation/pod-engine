@@ -7,7 +7,7 @@ use crate::storage::Staging;
 
 use super::csv::copy;
 use super::faults::Faults;
-use super::plan::{KeyRows, LinkPlan, Plan};
+use super::plan::{LinkPlan, Plan};
 use super::schema::{key_id, zone, SEP};
 use super::write::ValueStatements;
 use super::{col, in_transaction, no_params, run, s, text};
@@ -18,7 +18,8 @@ pub(crate) struct BulkKey<'a> {
     pub(crate) partition: &'a str,
     pub(crate) kind: &'a str,
     pub(crate) record_key: &'a str,
-    pub(crate) rows: &'a KeyRows,
+    /// `None` for a key holding less than its write, so catch-up writes it again.
+    pub(crate) revision: Option<&'a str>,
     pub(crate) fingerprint: &'a str,
 }
 
@@ -109,7 +110,7 @@ pub(crate) fn bulk_rows(plans: &[Plan<'_>], links: &[LinkPlan], keys: &[BulkKey<
                 zone,
                 k.kind.to_owned(),
                 k.record_key.to_owned(),
-                k.rows.revision.clone().unwrap_or_default(),
+                k.revision.unwrap_or_default().to_owned(),
                 k.fingerprint.to_owned(),
             ]
         })

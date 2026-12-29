@@ -72,6 +72,24 @@ impl Directory {
         Ok(dir.join(name))
     }
 
+    /// The names of the vector indexes kept.
+    pub(crate) fn index_names(&self) -> GraphResult<Vec<String>> {
+        let entries = match std::fs::read_dir(self.root.join(INDEXES)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(unavailable("listing the indexes", &e)),
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| unavailable("listing the indexes", &e))?;
+            // `LadybugDB` names the files beside a database after it, with a dot.
+            if let Some(name) = entry.file_name().to_str().filter(|n| !n.contains('.')) {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
     /// The clients saved by a rebuild that has not finished; `None` where none is under way.
     pub(crate) fn saved_clients(&self) -> GraphResult<Option<Vec<u8>>> {
         match std::fs::read(self.root.join(CLIENTS)) {

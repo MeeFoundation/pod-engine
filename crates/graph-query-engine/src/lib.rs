@@ -1,10 +1,12 @@
-//! The graph query engine, the only way to the graph database (ADR-0019): a passive overlay that
-//! registered clients write into ([`graph::Graph`], [`materialize`]), that readers query through
-//! handles fixed to the partitions they were made for ([`graph::Handle`]), and that keeps the graph
+//! The graph query engine, the only way to the graph database (ADR-0019): registered clients write
+//! into it ([`graph::Graph`], [`materialize`]), it calls their materializations on the events it is
+//! given ([`Materializer`]), readers query it through handles held to their partitions
+//! ([`graph::Handle`], [`Client`]), and that keeps the graph
 //! and its vector indexes ([`vector::VectorIndex`]) in the directory its library client names
 //! ([`storage`]). `LadybugDB`, its query language and its schema stay behind these interfaces. Spec:
 //! pod-docs, `components/mee-pdn/graph-query-engine`.
 
+mod client;
 pub mod conform;
 mod db;
 pub mod graph;
@@ -20,6 +22,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+pub use client::{Client, Delivery, Event, Materializer, Materializing};
 pub use conform::{check, conform};
 pub use graph::{Graph, Handle};
 pub use ontology::Ontology;
@@ -76,6 +79,8 @@ pub enum GraphError {
     DirectoryHeld,
     /// The vector index of this name is open.
     IndexHeld(String),
+    /// No vector index of this name is open.
+    NoIndex(String),
     /// An argument the call cannot take, such as entries and vectors of different counts.
     InvalidArgument(String),
     /// A registry that does not load: not its JSON form, or a type or field defined twice or
@@ -83,6 +88,23 @@ pub enum GraphError {
     InvalidRegistry(String),
     /// A write from a kind no client registered with this graph.
     UnregisteredClient(String),
+    /// A registration of a kind already registered with another version or ontology.
+    Registered {
+        kind: String,
+        version: String,
+    },
+    /// A partition the client is not granted.
+    NotGranted {
+        client: String,
+        partition: String,
+    },
+    /// An event delivered by the client a materialization was given.
+    DeliveryInMaterialization(String),
+    /// A zone that is not the client's own.
+    NotItsZone {
+        client: String,
+        kind: String,
+    },
     /// A name the engine cannot use for a file, such as an index's.
     InvalidName(String),
     /// An index opened with vectors of another dimension than it was made for.
@@ -114,6 +136,7 @@ impl fmt::Display for GraphError {
             Self::Unavailable(reason) => write!(f, "the store could not be read: {reason}"),
             Self::DirectoryHeld => write!(f, "another open graph holds the directory"),
             Self::IndexHeld(name) => write!(f, "the vector index '{name}' is open"),
+            Self::NoIndex(name) => write!(f, "no vector index '{name}' is open"),
             Self::InvalidArgument(reason) => write!(f, "invalid argument: {reason}"),
             Self::InvalidRegistry(reason) => write!(f, "the registry does not load: {reason}"),
             Self::UnregisteredClient(kind) => {
@@ -121,6 +144,20 @@ impl fmt::Display for GraphError {
                     f,
                     "no client of kind '{kind}' is registered with this graph"
                 )
+            }
+            Self::Registered { kind, version } => write!(
+                f,
+                "'{kind}' is registered at version '{version}'; it has to leave before another \
+                 version or ontology registers"
+            ),
+            Self::NotGranted { client, partition } => {
+                write!(f, "'{client}' is not granted the partition '{partition}'")
+            }
+            Self::DeliveryInMaterialization(client) => {
+                write!(f, "the materialization of '{client}' delivers no events")
+            }
+            Self::NotItsZone { client, kind } => {
+                write!(f, "the zone '{kind}' is not '{client}'s own")
             }
             Self::InvalidName(name) => write!(
                 f,

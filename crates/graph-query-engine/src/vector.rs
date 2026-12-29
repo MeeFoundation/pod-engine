@@ -1,11 +1,12 @@
 //! Search by meaning: an owner's texts with the vectors it made, under an HNSW index by cosine
-//! distance, kept by name in the graph's directory until its owner deletes it. A search reaches
-//! only what its owner put into that index. Spec: the vector-index capability of pod-docs'
-//! `graph-query-engine`.
+//! distance, kept by name in the graph's directory until its owner deletes it. A search never holds
+//! the index: [`crate::graph::Handle::nearest`] takes its name, and picks among the partitions the
+//! handle reads. Spec: the vector-index capability of pod-docs' `graph-query-engine`.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use lbug::{Connection, Database, LogicalType, Value as Lv};
 
@@ -29,31 +30,44 @@ pub struct Entry {
     pub text: String,
 }
 
-/// Texts and their vectors, searchable by meaning, kept in the graph's directory under a name.
+/// The indexes a graph has open, by name: where a search finds the one it names.
+#[derive(Default)]
+pub(crate) struct Registry {
+    pub(crate) names: Mutex<HashMap<String, Weak<Tables>>>,
+    /// Held shared to open, close or delete an index, and alone to reach every index at once.
+    pub(crate) moving: RwLock<()>,
+}
+
+pub(crate) type OpenIndexes = Arc<Registry>;
+
+/// Texts and their vectors, kept in the graph's directory under a name, as its owner holds them:
+/// the owner puts entries in and takes them out.
 pub struct VectorIndex {
-    /// Closed before `held` lets the name go; `None` once closed.
-    db: Option<Database>,
-    path: PathBuf,
-    name: String,
-    held: Arc<Mutex<HashSet<String>>>,
+    tables: Arc<Tables>,
     /// The graph's directory stays held while any index of it is open.
     _dir: Arc<Directory>,
+    faults: IndexFaults,
+}
+
+/// What an index keeps, shared with the searches running on it.
+pub(crate) struct Tables {
+    /// `None` once closed.
+    db: RwLock<Option<Database>>,
+    path: PathBuf,
+    name: String,
+    open: OpenIndexes,
     entries: RwLock<HashMap<String, Entry>>,
     dims: usize,
     indexed: RwLock<bool>,
     /// One add or remove at a time: `LadybugDB` takes one write transaction, and `entries` follows
     /// the commits in their order.
     writing: Mutex<()>,
-    faults: IndexFaults,
 }
 
 impl Drop for VectorIndex {
     fn drop(&mut self) {
-        drop(self.db.take());
-        self.held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.name);
+        // Nothing left to do where `delete` closed it.
+        let _ = self.tables.close(|| Ok(()));
     }
 }
 
@@ -93,7 +107,7 @@ fn unavailable(e: impl std::fmt::Display) -> GraphError {
 }
 
 const DELETE: &str = "MATCH (c:Chunk) WHERE c.id = $id DELETE c;";
-const INSERT: &str = "CREATE (:Chunk {id: $id, part: $part, kind: $kind, reference: $reference, text: $text, emb: $emb});";
+const INSERT: &str = "CREATE (:Chunk {id: $id, part_hex: $part, kind: $kind, reference: $reference, text: $text, emb: $emb});";
 const CREATE_INDEX: &str =
     "CALL CREATE_VECTOR_INDEX('Chunk', 'chunk_emb', 'emb', metric := 'cosine');";
 const INDEX_NAME: &str = "chunk_emb";
@@ -146,26 +160,225 @@ fn text(value: Option<&Lv>) -> String {
     }
 }
 
+/// Remove the entries of `ids` in one transaction.
+fn delete_ids(conn: &Connection<'_>, ids: &[String]) -> GraphResult<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    conn.query("BEGIN TRANSACTION;").map_err(unavailable)?;
+    let removed = (|| {
+        let mut delete = conn.prepare(DELETE).map_err(unavailable)?;
+        for id in ids {
+            conn.execute(&mut delete, vec![("id", Lv::String(id.clone()))])
+                .map_err(unavailable)?;
+        }
+        Ok::<_, GraphError>(())
+    })();
+    match removed {
+        Ok(()) => {
+            conn.query("COMMIT;").map_err(unavailable)?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.query("ROLLBACK;");
+            Err(e)
+        }
+    }
+}
+
+/// Remove the entries of `partition` from the index at `path`, which is not open. One whose making
+/// was cut short holds none.
+pub(crate) fn remove_partition_closed(path: &Path, partition: &str) -> GraphResult<()> {
+    let db = crate::graph::database(path)?;
+    let conn = Connection::new(&db).map_err(unavailable)?;
+    let made = conn
+        .query("CALL show_tables() RETURN name;")
+        .map_err(unavailable)?
+        .any(|r| text(r.first()) == "Chunk");
+    if !made {
+        return Ok(());
+    }
+    let mut query = conn
+        .prepare("MATCH (c:Chunk) WHERE c.part_hex = $part RETURN c.id;")
+        .map_err(unavailable)?;
+    let ids: Vec<String> = conn
+        .execute(&mut query, vec![("part", Lv::String(hex(partition)))])
+        .map_err(unavailable)?
+        .map(|r| text(r.first()))
+        .collect();
+    delete_ids(&conn, &ids)
+}
+
+impl Tables {
+    /// Close the database, run `after`, and let the name go; nothing where it is closed already.
+    /// Waits for the searches running on it.
+    fn close(&self, after: impl FnOnce() -> GraphResult<()>) -> GraphResult<()> {
+        let _moving = self
+            .open
+            .moving
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut db = self.db.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(open) = db.take() else {
+            return Ok(());
+        };
+        drop(open);
+        let done = after();
+        self.open
+            .names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.name);
+        done
+    }
+
+    fn with<T>(&self, run: impl FnOnce(&Connection<'_>) -> GraphResult<T>) -> GraphResult<T> {
+        let db = self.db.read().unwrap_or_else(PoisonError::into_inner);
+        // Closed under a search that had found it.
+        let db = db
+            .as_ref()
+            .ok_or_else(|| GraphError::NoIndex(self.name.clone()))?;
+        let conn = Connection::new(db).map_err(unavailable)?;
+        run(&conn)
+    }
+
+    /// Remove the entries of `partition`, all of them or none.
+    pub(crate) fn remove_partition(&self, partition: &str) -> GraphResult<()> {
+        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+        self.with(|conn| {
+            let ids: Vec<String> = self
+                .entries
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .filter(|e| e.partition == partition)
+                .map(|e| e.id.clone())
+                .collect();
+            delete_ids(conn, &ids)?;
+            self.entries
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, e| e.partition != partition);
+            Ok(())
+        })
+    }
+
+    fn len(&self) -> usize {
+        self.entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Build the HNSW index where entries are kept and it is not built yet.
+    fn ensure_indexed(&self, conn: &Connection<'_>) -> GraphResult<()> {
+        let mut indexed = self.indexed.write().unwrap_or_else(PoisonError::into_inner);
+        if !*indexed && self.len() > 0 {
+            conn.query(CREATE_INDEX).map_err(unavailable)?;
+            *indexed = true;
+        }
+        Ok(())
+    }
+
+    /// The `k` entries of `partitions` nearest to `vector`, nearest first, with their cosine
+    /// distance.
+    pub(crate) fn nearest_in(
+        &self,
+        partitions: &[String],
+        vector: &[f32],
+        k: usize,
+        efs: usize,
+    ) -> GraphResult<Vec<(Entry, f64)>> {
+        if vector.len() != self.dims {
+            return Err(GraphError::DimensionMismatch {
+                index: self.dims,
+                given: vector.len(),
+            });
+        }
+        let reach: HashSet<&str> = partitions.iter().map(String::as_str).collect();
+        let holds_any = self
+            .entries
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|e| reach.contains(e.partition.as_str()));
+        if k == 0 || !holds_any {
+            return Ok(Vec::new());
+        }
+        // The nearest are picked among this set of rows. Its filter is query text that takes no
+        // parameter, so partitions are kept and named in hex.
+        let names: Vec<String> = partitions.iter().map(|p| format!("'{}'", hex(p))).collect();
+        let rows = self.with(|conn| {
+            if !*self.indexed.read().unwrap_or_else(PoisonError::into_inner) {
+                let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
+                self.ensure_indexed(conn)?;
+            }
+            conn.query(&format!(
+                "CALL PROJECT_GRAPH_CYPHER('reach', \"MATCH (c:Chunk) WHERE c.part_hex IN [{}] RETURN c\");",
+                names.join(",")
+            ))
+            .map_err(unavailable)?;
+            let mut query = conn
+                .prepare(&format!(
+                    "CALL QUERY_VECTOR_INDEX('reach', 'chunk_emb', $q, $k, efs := {efs}) RETURN node.id, distance ORDER BY distance;"
+                ))
+                .map_err(unavailable)?;
+            let rows = conn
+                .execute(
+                    &mut query,
+                    vec![
+                        ("q", float_array(vector)),
+                        ("k", Lv::Int64(i64::try_from(k).unwrap_or(i64::MAX))),
+                    ],
+                )
+                .map_err(unavailable)?;
+            Ok(rows.into_iter().collect::<Vec<_>>())
+        })?;
+        let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
+        let mut out = Vec::new();
+        for row in rows {
+            let (Some(Lv::String(id)), Some(distance)) = (row.first(), row.get(1)) else {
+                continue;
+            };
+            let distance = match distance {
+                Lv::Double(d) => *d,
+                Lv::Float(f) => f64::from(*f),
+                _ => f64::NAN,
+            };
+            // An add between the query and here may move an id to another partition.
+            if let Some(entry) = entries.get(id) {
+                if reach.contains(entry.partition.as_str()) {
+                    out.push((entry.clone(), distance));
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
 impl VectorIndex {
-    /// The index at `path`, opened, or made empty for vectors of `dims` dimensions; `held` names
+    /// The index at `path`, opened, or made empty for vectors of `dims` dimensions; `open` names
     /// the indexes open, and one of them is refused. One whose making was cut short is made again.
     pub(crate) fn open(
         path: &Path,
         name: &str,
         dims: usize,
-        held: Arc<Mutex<HashSet<String>>>,
+        open: &OpenIndexes,
         dir: Arc<Directory>,
         faults: IndexFaults,
     ) -> GraphResult<Self> {
-        if !held
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned())
+        let _moving = open.moving.read().unwrap_or_else(PoisonError::into_inner);
         {
-            return Err(GraphError::IndexHeld(name.to_owned()));
+            let mut names = open.names.lock().unwrap_or_else(PoisonError::into_inner);
+            if names.contains_key(name) {
+                return Err(GraphError::IndexHeld(name.to_owned()));
+            }
+            // The name is taken, and no search finds it until it is open.
+            names.insert(name.to_owned(), Weak::new());
         }
         let release = |e: GraphError| {
-            held.lock()
+            open.names
+                .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(name);
             e
@@ -184,16 +397,23 @@ impl VectorIndex {
             Ok((db, loaded))
         })();
         let (db, (entries, indexed)) = opened.map_err(release)?;
-        Ok(Self {
-            db: Some(db),
+        let tables = Arc::new(Tables {
+            db: RwLock::new(Some(db)),
             path: path.to_owned(),
             name: name.to_owned(),
-            held,
-            _dir: dir,
+            open: Arc::clone(open),
             entries: RwLock::new(entries),
             dims,
             indexed: RwLock::new(indexed),
             writing: Mutex::new(()),
+        });
+        open.names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.to_owned(), Arc::downgrade(&tables));
+        Ok(Self {
+            tables,
+            _dir: dir,
             faults,
         })
     }
@@ -204,7 +424,7 @@ impl VectorIndex {
         conn.query("CREATE NODE TABLE IndexMeta(name STRING, value STRING, PRIMARY KEY(name));")
             .map_err(unavailable)?;
         conn.query(&format!(
-            "CREATE NODE TABLE Chunk(id STRING, part STRING, kind STRING, reference STRING, text STRING, emb FLOAT[{dims}], PRIMARY KEY(id));"
+            "CREATE NODE TABLE Chunk(id STRING, part_hex STRING, kind STRING, reference STRING, text STRING, emb FLOAT[{dims}], PRIMARY KEY(id));"
         ))
         .map_err(unavailable)?;
         faults.after_index_tables();
@@ -236,14 +456,14 @@ impl VectorIndex {
             });
         }
         let rows = conn
-            .query("MATCH (c:Chunk) RETURN c.id, c.part, c.kind, c.reference, c.text;")
+            .query("MATCH (c:Chunk) RETURN c.id, c.part_hex, c.kind, c.reference, c.text;")
             .map_err(unavailable)?;
         let entries: HashMap<String, Entry> = rows
             .into_iter()
             .map(|r| {
                 let entry = Entry {
                     id: text(r.first()),
-                    partition: text(r.get(1)),
+                    partition: unhex(&text(r.get(1))),
                     kind: text(r.get(2)),
                     reference: text(r.get(3)),
                     text: text(r.get(4)),
@@ -253,24 +473,6 @@ impl VectorIndex {
             .collect();
         let indexed = built(&conn)?;
         Ok(Some((entries, indexed)))
-    }
-
-    fn conn(&self) -> GraphResult<Connection<'_>> {
-        let db = self
-            .db
-            .as_ref()
-            .ok_or_else(|| unavailable("the index is closed"))?;
-        Connection::new(db).map_err(unavailable)
-    }
-
-    /// Build the HNSW index where entries are kept and it is not built yet.
-    fn ensure_indexed(&self, conn: &Connection<'_>) -> GraphResult<()> {
-        let mut indexed = self.indexed.write().unwrap_or_else(PoisonError::into_inner);
-        if !*indexed && !self.is_empty() {
-            conn.query(CREATE_INDEX).map_err(unavailable)?;
-            *indexed = true;
-        }
-        Ok(())
     }
 
     /// End the process in the middle of the next add, after its first entry.
@@ -283,9 +485,9 @@ impl VectorIndex {
 
     /// Delete the index: nothing of it is left on the device. Its name is let go only once its
     /// files are gone, so no open finds them going.
-    pub fn delete(mut self) -> GraphResult<()> {
-        drop(self.db.take());
-        remove_database(&self.path).map_err(unavailable)
+    pub fn delete(self) -> GraphResult<()> {
+        self.tables
+            .close(|| remove_database(&self.tables.path).map_err(unavailable))
     }
 
     /// Add entries, all of them or none, each replacing the entry of its id where the index holds
@@ -298,58 +500,64 @@ impl VectorIndex {
                 vectors.len()
             )));
         }
-        if let Some(v) = vectors.iter().find(|v| v.as_ref().len() != self.dims) {
+        let tables = &self.tables;
+        if let Some(v) = vectors.iter().find(|v| v.as_ref().len() != tables.dims) {
             return Err(GraphError::DimensionMismatch {
-                index: self.dims,
+                index: tables.dims,
                 given: v.as_ref().len(),
             });
         }
         if entries.is_empty() {
             return Ok(());
         }
-        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let conn = self.conn()?;
-        conn.query("BEGIN TRANSACTION;").map_err(unavailable)?;
-        let inserted = (|| {
-            let mut delete = conn.prepare(DELETE).map_err(unavailable)?;
-            let mut insert = conn.prepare(INSERT).map_err(unavailable)?;
-            for (n, (entry, vector)) in entries.iter().zip(vectors).enumerate() {
-                conn.execute(&mut delete, vec![("id", Lv::String(entry.id.clone()))])
+        let _writing = tables
+            .writing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tables.with(|conn| {
+            conn.query("BEGIN TRANSACTION;").map_err(unavailable)?;
+            let inserted = (|| {
+                let mut delete = conn.prepare(DELETE).map_err(unavailable)?;
+                let mut insert = conn.prepare(INSERT).map_err(unavailable)?;
+                for (n, (entry, vector)) in entries.iter().zip(vectors).enumerate() {
+                    conn.execute(&mut delete, vec![("id", Lv::String(entry.id.clone()))])
+                        .map_err(unavailable)?;
+                    conn.execute(
+                        &mut insert,
+                        vec![
+                            ("id", Lv::String(entry.id.clone())),
+                            ("part", Lv::String(hex(&entry.partition))),
+                            ("kind", Lv::String(entry.kind.clone())),
+                            ("reference", Lv::String(entry.reference.clone())),
+                            ("text", Lv::String(entry.text.clone())),
+                            ("emb", float_array(vector.as_ref())),
+                        ],
+                    )
                     .map_err(unavailable)?;
-                conn.execute(
-                    &mut insert,
-                    vec![
-                        ("id", Lv::String(entry.id.clone())),
-                        ("part", Lv::String(entry.partition.clone())),
-                        ("kind", Lv::String(entry.kind.clone())),
-                        ("reference", Lv::String(entry.reference.clone())),
-                        ("text", Lv::String(entry.text.clone())),
-                        ("emb", float_array(vector.as_ref())),
-                    ],
-                )
-                .map_err(unavailable)?;
-                if n == 0 {
-                    self.faults.after_first_entry();
+                    if n == 0 {
+                        self.faults.after_first_entry();
+                    }
                 }
+                Ok::<_, GraphError>(())
+            })();
+            match inserted {
+                Ok(()) => conn.query("COMMIT;").map_err(unavailable)?,
+                Err(e) => {
+                    let _ = conn.query("ROLLBACK;");
+                    return Err(e);
+                }
+            };
+            tables
+                .entries
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .extend(entries.into_iter().map(|e| (e.id.clone(), e)));
+            // The entries are kept: a build that fails now is tried again by the next search.
+            if let Err(e) = tables.ensure_indexed(conn) {
+                tracing::warn!(index = %tables.name, "building the HNSW index failed: {e}");
             }
-            Ok::<_, GraphError>(())
-        })();
-        match inserted {
-            Ok(()) => conn.query("COMMIT;").map_err(unavailable)?,
-            Err(e) => {
-                let _ = conn.query("ROLLBACK;");
-                return Err(e);
-            }
-        };
-        self.entries
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(entries.into_iter().map(|e| (e.id.clone(), e)));
-        // The entries are kept: a build that fails now is tried again by the next search.
-        if let Err(e) = self.ensure_indexed(&conn) {
-            tracing::warn!(index = %self.name, "building the HNSW index failed: {e}");
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Remove the entries of `ids`, all of them or none; an id the index does not hold is passed
@@ -358,111 +566,57 @@ impl VectorIndex {
         if ids.is_empty() {
             return Ok(());
         }
-        let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-        let conn = self.conn()?;
-        conn.query("BEGIN TRANSACTION;").map_err(unavailable)?;
-        let removed = (|| {
-            let mut delete = conn.prepare(DELETE).map_err(unavailable)?;
+        let tables = &self.tables;
+        let _writing = tables
+            .writing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        tables.with(|conn| {
+            delete_ids(conn, ids)?;
+            let mut entries = tables
+                .entries
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
             for id in ids {
-                conn.execute(&mut delete, vec![("id", Lv::String(id.clone()))])
-                    .map_err(unavailable)?;
+                entries.remove(id);
             }
-            Ok::<_, GraphError>(())
-        })();
-        match removed {
-            Ok(()) => conn.query("COMMIT;").map_err(unavailable)?,
-            Err(e) => {
-                let _ = conn.query("ROLLBACK;");
-                return Err(e);
-            }
-        };
-        let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
-        for id in ids {
-            entries.remove(id);
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn name(&self) -> &str {
-        &self.name
+        &self.tables.name
     }
 
     pub fn dims(&self) -> usize {
-        self.dims
+        self.tables.dims
     }
 
     pub fn len(&self) -> usize {
-        self.entries
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len()
+        self.tables.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_empty()
+        self.len() == 0
     }
+}
 
-    /// The `k` entries nearest to `vector`, nearest first, with their
-    /// cosine distance.
-    pub fn nearest(&self, vector: &[f32], k: usize) -> GraphResult<Vec<(Entry, f64)>> {
-        self.nearest_with(vector, k, SEARCH_BREADTH)
-    }
+fn hex(text: &str) -> String {
+    text.bytes()
+        .fold(String::with_capacity(text.len() * 2), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
 
-    /// [`Self::nearest`], the HNSW search keeping `efs` candidates.
-    pub fn nearest_with(
-        &self,
-        vector: &[f32],
-        k: usize,
-        efs: usize,
-    ) -> GraphResult<Vec<(Entry, f64)>> {
-        if vector.len() != self.dims {
-            return Err(GraphError::DimensionMismatch {
-                index: self.dims,
-                given: vector.len(),
-            });
-        }
-        if self.is_empty() {
-            return Ok(Vec::new());
-        }
-        let conn = self.conn()?;
-        if !*self.indexed.read().unwrap_or_else(PoisonError::into_inner) {
-            let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
-            self.ensure_indexed(&conn)?;
-        }
-        let mut query = conn
-            .prepare(&format!(
-                "CALL QUERY_VECTOR_INDEX('Chunk', 'chunk_emb', $q, $k, efs := {efs}) RETURN node.id, distance ORDER BY distance;"
-            ))
-            .map_err(unavailable)?;
-        let rows = conn
-            .execute(
-                &mut query,
-                vec![
-                    ("q", float_array(vector)),
-                    ("k", Lv::Int64(i64::try_from(k).unwrap_or(i64::MAX))),
-                ],
-            )
-            .map_err(unavailable)?;
-        let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
-        let mut out = Vec::new();
-        for row in rows {
-            let (Some(Lv::String(id)), Some(distance)) = (row.first(), row.get(1)) else {
-                continue;
-            };
-            let distance = match distance {
-                Lv::Double(d) => *d,
-                Lv::Float(f) => f64::from(*f),
-                _ => f64::NAN,
-            };
-            if let Some(entry) = entries.get(id) {
-                out.push((entry.clone(), distance));
-            }
-        }
-        Ok(out)
-    }
+/// The text [`hex`] was made of.
+fn unhex(hex: &str) -> String {
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .filter_map(|i| hex.get(i..i + 2))
+        .filter_map(|pair| u8::from_str_radix(pair, 16).ok())
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn float_array(vector: &[f32]) -> Lv {
