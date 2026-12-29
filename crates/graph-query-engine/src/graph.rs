@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use lbug::{Connection, Database, SystemConfig};
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ use crate::db::{self, Cache, Faults, KeyRows, LinkRow, NodeRow, Scope};
 use crate::materialize::{KeyState, KeyWrite, LeftOut, Report, ToolOntology};
 use crate::shape::{ShapeNode, TypeId, TypeInfo};
 use crate::storage::{fingerprint, remove_database, Directory};
-use crate::vector::{IndexFaults, VectorIndex};
+use crate::vector::{Entry, IndexFaults, OpenIndexes, Tables, VectorIndex, SEARCH_BREADTH};
 use crate::{
     Direction, Find, GraphError, GraphResult, NodeView, Ontology, Page, PageRequest, PresentType,
     SubjectView,
@@ -63,7 +63,7 @@ pub struct Graph {
     /// Reads share it; a write holds it alone, so no read sees part of a write.
     gate: RwLock<()>,
     /// The vector indexes open, by name.
-    indexes: Arc<Mutex<HashSet<String>>>,
+    indexes: OpenIndexes,
     index_faults: IndexFaults,
 }
 
@@ -1054,10 +1054,20 @@ impl Graph {
             &path,
             name,
             dims,
-            Arc::clone(&self.indexes),
+            &self.indexes,
             Arc::clone(&self.dir),
             self.index_faults,
         )
+    }
+
+    /// The index open under `name`, as a search reaches it.
+    fn open_index(&self, name: &str) -> GraphResult<Arc<Tables>> {
+        self.indexes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| GraphError::NoIndex(name.to_owned()))
     }
 
     /// Delete the vector index named `name` without opening it; one never made changes nothing.
@@ -1065,7 +1075,7 @@ impl Graph {
     pub fn delete_index(&self, name: &str) -> GraphResult<()> {
         let path = self.dir.index(name)?;
         let held = self.indexes.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.contains(name) {
+        if held.contains_key(name) {
             return Err(GraphError::IndexHeld(name.to_owned()));
         }
         remove_database(&path).map_err(|e| unavailable(format!("removing the index: {e}")))
@@ -1157,6 +1167,31 @@ impl Handle {
             limit: find.query.map(crate::EntityQuery::limit_value),
             ..Scope::new(partitions)
         }
+    }
+
+    /// The `k` entries of the index named `index` nearest to `vector` among those of the
+    /// partitions the handle reads, nearest first, each with its cosine distance.
+    ///
+    /// # Errors
+    ///
+    /// Where a partition the handle was made for is no longer granted, no index of that name is
+    /// open, or `vector` is not of its dimension.
+    pub fn nearest(&self, index: &str, vector: &[f32], k: usize) -> GraphResult<Vec<(Entry, f64)>> {
+        self.nearest_with(index, vector, k, SEARCH_BREADTH)
+    }
+
+    /// [`Self::nearest`], the HNSW search keeping `efs` candidates.
+    pub fn nearest_with(
+        &self,
+        index: &str,
+        vector: &[f32],
+        k: usize,
+        efs: usize,
+    ) -> GraphResult<Vec<(Entry, f64)>> {
+        let partitions = self.partitions()?;
+        self.graph
+            .open_index(index)?
+            .nearest_in(&partitions, vector, k, efs)
     }
 
     /// The nodes in scope that `find` narrows to, oldest first by time and then by partition, kind,

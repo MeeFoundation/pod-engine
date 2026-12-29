@@ -79,6 +79,8 @@ pub enum GraphError {
     DirectoryHeld,
     /// The vector index of this name is open.
     IndexHeld(String),
+    /// No vector index of this name is open.
+    NoIndex(String),
     /// An argument the call cannot take, such as entries and vectors of different counts.
     InvalidArgument(String),
     /// A registry that does not load: not its JSON form, or a type or field defined twice or
@@ -134,6 +136,7 @@ impl fmt::Display for GraphError {
             Self::Unavailable(reason) => write!(f, "the store could not be read: {reason}"),
             Self::DirectoryHeld => write!(f, "another open graph holds the directory"),
             Self::IndexHeld(name) => write!(f, "the vector index '{name}' is open"),
+            Self::NoIndex(name) => write!(f, "no vector index '{name}' is open"),
             Self::InvalidArgument(reason) => write!(f, "invalid argument: {reason}"),
             Self::InvalidRegistry(reason) => write!(f, "the registry does not load: {reason}"),
             Self::UnregisteredClient(kind) => {
