@@ -1,5 +1,6 @@
 #!/bin/sh
-# The pinned toolchain (rust-toolchain.toml) and every tool tools.toml pins.
+# The pinned toolchains (rust-toolchain.toml, and the nightly the KERI crates'
+# fuzz targets build on) and every tool tools.toml pins.
 # A tool goes into cargo's bin directory with `cargo install`; a copy another
 # manager put elsewhere is left to that manager — a copy installed beside it
 # loses or wins by PATH order, not by version — and the report names the
@@ -8,6 +9,7 @@ set -eu
 cd "$(dirname "$0")/.."
 # Channel, components and targets from rust-toolchain.toml.
 (set -x; rustup toolchain install)
+(set -x; cd crates/kerita/fuzz && rustup toolchain install)
 bin="${CARGO_HOME:-$HOME/.cargo}/bin"
 failed=0
 summary=""

@@ -11,8 +11,8 @@ use serde_json::Value;
 
 const LIMITS: Limits = Limits {
     body: 16_384,
-    list: 384,
-    attachments: 4_096,
+    list: 2_048,
+    attachments: 8_192,
 };
 
 fn texts(signatures: &[IndexedSignature]) -> Value {
@@ -127,21 +127,21 @@ fn bytes_past_a_message_are_not_read() {
 #[test]
 fn streams_read_as_keripy_reads_them() {
     let vectors = support::vectors("keripy", "stream.jsonl").unwrap();
-    assert_ne!(vectors.len(), 0, "no stream in the corpus");
+    assert_ne!(vectors, Vec::<Value>::new(), "no stream in the corpus");
     for vector in vectors {
         let id = vector["id"].as_str().unwrap();
         let mut rest = vector["input"]["stream"].as_str().unwrap().as_bytes();
         let mut state: Option<KeyState> = None;
-        let mut events = Vec::new();
+        let mut accepted = Vec::new();
         while let Ok((message, used)) = Message::read(rest, &LIMITS) {
             let context = Context {
-                accepted: &events,
+                accepted: &accepted,
                 ..Context::default()
             };
             let Ok(next) = KeyState::accept(state.as_ref(), &message, context) else {
                 break;
             };
-            events.push(message.event().clone());
+            accepted.push(message.event().said().clone());
             state = Some(next);
             rest = &rest[used..];
         }

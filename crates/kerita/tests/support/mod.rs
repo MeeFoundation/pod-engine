@@ -16,6 +16,13 @@ pub fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
 }
 
+/// The keripy commit the oracle pins.
+pub fn pin() -> Result<String, String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("oracle/KERIPY_PIN");
+    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(text.trim().to_owned())
+}
+
 /// `{file name: vector count}` as a directory's `MANIFEST` lists them.
 pub fn manifest(directory: &str) -> Result<BTreeMap<String, usize>, String> {
     let path = corpus().join(directory).join("MANIFEST");

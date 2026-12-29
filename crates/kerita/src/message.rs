@@ -156,9 +156,7 @@ impl Message {
         while !content.is_empty() {
             match code {
                 "-K" | "-L" => {
-                    let length = indexed_length(content)?;
-                    let signature =
-                        IndexedSignature::read(content.get(..length).unwrap_or_default())?;
+                    let (signature, length) = IndexedSignature::read_prefix(content)?;
                     content = content.get(length..).unwrap_or_default();
                     if code == "-K" {
                         self.signatures.push(signature);
@@ -199,9 +197,10 @@ impl Message {
         let mut groups = String::new();
         let mut group = |code: &str, content: String| {
             if !content.is_empty() {
-                groups.push_str(&count::write(code, content.len() / 4));
+                groups.push_str(&count::write(code, content.len() / 4)?);
                 groups.push_str(&content);
             }
+            Ok::<_, Refusal>(())
         };
         group(
             "-K",
@@ -209,21 +208,21 @@ impl Message {
                 .iter()
                 .map(IndexedSignature::to_text)
                 .collect(),
-        );
+        )?;
         group(
             "-L",
             self.witness_signatures
                 .iter()
                 .map(IndexedSignature::to_text)
                 .collect(),
-        );
+        )?;
         group(
             "-M",
             self.receipts
                 .iter()
                 .flat_map(|(r, s)| [r.to_text(), s.to_text()])
                 .collect(),
-        );
+        )?;
         if let Some(source) = &self.source {
             group(
                 "-S",
@@ -232,23 +231,13 @@ impl Message {
                     number::primitive(source.sn)?.to_text(),
                     source.said.to_text()
                 ),
-            );
+            )?;
         }
         let attachments = if groups.is_empty() {
             String::new()
         } else {
-            alloc::format!("{}{groups}", count::write("-C", groups.len() / 4))
+            alloc::format!("{}{groups}", count::write("-C", groups.len() / 4)?)
         };
         Ok(alloc::format!("{}{attachments}", self.event.text()))
     }
-}
-
-/// How many characters the indexed signature at the start of `text` takes.
-fn indexed_length(text: &str) -> Result<usize, Refusal> {
-    // An indexed Ed25519 or P-256 signature: 88 characters small, 92 big.
-    let length = if text.starts_with('2') { 92 } else { 88 };
-    if text.len() < length {
-        return Err(Refusal::Malformed("a signature cut short".to_owned()));
-    }
-    Ok(length)
 }

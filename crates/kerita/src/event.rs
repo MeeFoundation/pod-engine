@@ -310,7 +310,7 @@ impl Event {
     fn write(&self) -> Result<(String, usize, Option<usize>), Refusal> {
         let fields = self.fields()?;
         let body: String = fields.iter().map(|(_, text)| text.as_str()).collect();
-        let header = count::write("-F", body.len() / 4);
+        let header = count::write("-F", body.len() / 4)?;
         let offset_of = |label: &str| {
             fields
                 .iter()
@@ -346,28 +346,28 @@ impl Event {
                 "kt",
                 threshold(self.key_threshold.as_ref())?.to_text().to_owned(),
             ));
-            fields.push(("k", list(&self.keys)));
+            fields.push(("k", list(&self.keys)?));
             fields.push((
                 "nt",
                 threshold(self.next_threshold.as_ref())?
                     .to_text()
                     .to_owned(),
             ));
-            fields.push(("n", list(&self.next_digests)));
+            fields.push(("n", list(&self.next_digests)?));
             let witness_threshold = number::primitive(self.witness_threshold.unwrap_or(0))?;
             fields.push(("bt", witness_threshold.to_text().to_owned()));
             if self.ilk.is_inception() {
-                fields.push(("b", list(&self.witnesses)));
+                fields.push(("b", list(&self.witnesses)?));
             } else {
-                fields.push(("br", list(&self.cuts)));
-                fields.push(("ba", list(&self.adds)));
+                fields.push(("br", list(&self.cuts)?));
+                fields.push(("ba", list(&self.adds)?));
             }
             let traits = self
                 .traits
                 .iter()
                 .map(|t| trait_tag(t))
                 .collect::<Result<Vec<_>, Refusal>>()?;
-            fields.push(("c", list(&traits)));
+            fields.push(("c", list(&traits)?));
         }
         if self.ilk != Ilk::Receipt {
             fields.push(("a", seals(&self.seals)?));
@@ -385,9 +385,12 @@ fn threshold(threshold: Option<&Threshold>) -> Result<Primitive, Refusal> {
         .primitive()
 }
 
-fn list(items: &[Primitive]) -> String {
+fn list(items: &[Primitive]) -> Result<String, Refusal> {
     let content: String = items.iter().map(Primitive::to_text).collect();
-    alloc::format!("{}{content}", count::write("-J", content.len() / 4))
+    Ok(alloc::format!(
+        "{}{content}",
+        count::write("-J", content.len() / 4)?
+    ))
 }
 
 fn trait_tag(name: &str) -> Result<Primitive, Refusal> {
@@ -419,12 +422,12 @@ fn seals(seals: &[Seal]) -> Result<String, Refusal> {
                 }
             }
         }
-        content.push_str(&count::write(code, group.len() / 4));
+        content.push_str(&count::write(code, group.len() / 4)?);
         content.push_str(&group);
     }
     Ok(alloc::format!(
         "{}{content}",
-        count::write("-J", content.len() / 4)
+        count::write("-J", content.len() / 4)?
     ))
 }
 
@@ -524,7 +527,11 @@ impl<'a> Cursor<'a> {
                 seals.push(match group.code {
                     "-Q" => Seal::Digest(of_kind(content.primitive()?, &DIGESTS, "a digest seal")?),
                     "-T" => Seal::Event {
-                        prefix: of_kind(content.primitive()?, &PREFIXES, "a key event seal's AID")?,
+                        prefix: of_kind(
+                            aid(content.primitive()?)?,
+                            &PREFIXES,
+                            "a key event seal's AID",
+                        )?,
                         sn: content.number()?,
                         said: of_kind(content.primitive()?, &DIGESTS, "a key event seal's SAID")?,
                     },
@@ -559,7 +566,7 @@ impl<'a> Cursor<'a> {
         let said_at = header + self.at;
         let said = self.primitive()?;
         let prefix_at = header + self.at;
-        let prefix = self.primitive()?;
+        let prefix = aid(self.primitive()?)?;
         let sn = self.number()?;
         let prior = (ilk.is_rotation() || ilk == Ilk::Interaction)
             .then(|| {
@@ -604,7 +611,7 @@ impl<'a> Cursor<'a> {
             event.seals = self.seals()?;
         }
         if ilk == Ilk::DelegatedInception {
-            event.delegator = Some(self.primitive()?);
+            event.delegator = Some(aid(self.primitive()?)?);
         }
         if !self.done() {
             return Err(Refusal::Malformed(
@@ -623,11 +630,16 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// The prefix codes of the subset, keripy's `PreDex`: basic, then self-addressing.
+/// The prefix codes of the subset: basic, then self-addressing. keripy's `PreDex` without
+/// [`KEYS_ALONE`].
 pub(crate) const PREFIXES: [&str; 5] = ["D", "B", "1AAJ", "1AAI", "E"];
 
 /// The key codes of the subset, keripy's `Verfer`'s.
-pub(crate) const KEYS: [&str; 4] = ["D", "B", "1AAJ", "1AAI"];
+pub(crate) const KEYS: [&str; 6] = ["D", "B", "1AAJ", "1AAI", "2AAE", "2AAD"];
+
+/// The key codes the subset reads as no controller's AID: keripy reads such an AID and cannot
+/// store it, its 2,608 characters being past the longest key its database takes.
+const KEYS_ALONE: [&str; 2] = ["2AAE", "2AAD"];
 
 /// The digest codes of the subset, keripy's `Diger`'s.
 pub(crate) const DIGESTS: [&str; 1] = ["E"];
@@ -646,6 +658,19 @@ pub(crate) fn of_kind(
             "{field} under the code {}",
             primitive.code()
         )))
+    }
+}
+
+/// `primitive` where the AID of a controller or of a delegator stands, unless its code is one
+/// of [`KEYS_ALONE`]; a witness's AID is a key of a list and goes past this check.
+fn aid(primitive: Primitive) -> Result<Primitive, Refusal> {
+    if KEYS_ALONE.contains(&primitive.code()) {
+        Err(Refusal::Unsupported(alloc::format!(
+            "an AID under the code {}",
+            primitive.code()
+        )))
+    } else {
+        Ok(primitive)
     }
 }
 
@@ -778,6 +803,69 @@ mod tests {
             e.delegator = Some(digest);
         });
         [basic, non_transferable, delegated]
+    }
+
+    /// The text of `event` with the SAID its fields give, a self-addressing inception's AID too.
+    fn written(event: &Event) -> String {
+        let self_addressing = event.ilk.is_inception() && event.prefix.code() == "E";
+        let (text, said_at, prefix_at) = event.write().unwrap();
+        let text = dummied(&text, said_at, prefix_at.filter(|_| self_addressing));
+        let said = Primitive::new("E", blake3::hash(text.as_bytes()).as_bytes()).unwrap();
+        let event = changed(event, |e| {
+            if self_addressing {
+                e.prefix = said.clone();
+            }
+            e.said = said;
+        });
+        event.write().unwrap().0
+    }
+
+    /// An ML-DSA-65 key is read in a key list and as a witness's AID. Refused as unsupported: the
+    /// same key as the event's own AID, as its delegator's and as the AID of a key event seal,
+    /// each of which is read when the key is an Ed25519 one.
+    #[test]
+    fn an_mldsa65_key_is_read_as_no_controllers_aid() {
+        let limits = Limits {
+            body: 2_048,
+            list: 1_024,
+            attachments: 0,
+        };
+        let read = |event: &Event| Event::read(written(event).as_bytes(), &limits).map(|_| ());
+        let [basic, _, delegated] = kept();
+        let naming = |key: &Primitive| {
+            let seal = Seal::Event {
+                prefix: key.clone(),
+                sn: 0,
+                said: primitive("E", 32, 4),
+            };
+            [
+                changed(&basic, |e| {
+                    e.prefix = key.clone();
+                    e.keys = alloc::vec![key.clone()];
+                }),
+                changed(&delegated, |e| e.delegator = Some(key.clone())),
+                changed(&basic, |e| e.seals.push(seal)),
+            ]
+        };
+        for event in naming(&primitive("D", 32, 2)) {
+            assert_eq!(read(&event), Ok(()));
+        }
+        for code in ["2AAE", "2AAD"] {
+            let key = primitive(code, 1_952, 7);
+            let listing = changed(&delegated, |e| {
+                e.ilk = Ilk::Inception;
+                e.delegator = None;
+                e.keys = alloc::vec![key.clone()];
+                e.witnesses = alloc::vec![key.clone()];
+            });
+            assert_eq!(read(&listing), Ok(()), "{code}");
+            for event in naming(&key) {
+                assert!(
+                    matches!(read(&event), Err(Refusal::Unsupported(_))),
+                    "{code}"
+                );
+            }
+        }
     }
 
     /// An event breaking a rule keripy checks of a prefix as it reads the event is invalid, and

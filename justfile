@@ -215,14 +215,15 @@ keri-oracle:
 keri-check:
   @sh scripts/keri-oracle.sh check
 
-[doc("Fuzz each target of the KERI crates for the seconds given, on FUZZ_TOOLCHAIN (a nightly)")]
+[doc("Fuzz each target of the KERI crates for the seconds given, on the nightly crates/kerita/fuzz pins")]
 keri-fuzz seconds="60":
   @sh scripts/keri-fuzz.sh {{ seconds }}
 
-# Check the dependency tree against deny.toml (advisories, licenses, sources)
+# --locked: a Cargo.lock the manifests have outgrown fails here, before a build resolves the rest.
+[doc("Check the dependency tree against deny.toml (advisories, licenses, sources)")]
 audit:
   python3 -I scripts/check-deny-ignores.py
-  cargo deny check
+  cargo deny --locked check
 
 # Lint and type-check without modifying files
 check: _check-devcontainer-tools _check-tool-checksums

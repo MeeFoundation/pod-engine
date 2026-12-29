@@ -1,7 +1,9 @@
 //! Drafts of an identity's establishment events from its acts, built to pass the rules, and a
 //! witness's receipt attached in the form its list takes. Spec: `pdn-keri/rotations`.
 
-use std::collections::BTreeSet;
+use alloc::borrow::ToOwned;
+use alloc::vec::Vec;
+use alloc::{format, vec};
 
 use kerita::event::{Draft, Event, Ilk, Seal};
 use kerita::message::Message;
@@ -10,7 +12,7 @@ use kerita::signature;
 use kerita::threshold::{Threshold, Weight};
 
 use crate::establishment::Establishment;
-use crate::roles::{RecordKey, Recovery, Role, RoleStatement};
+use crate::roles::{ML_DSA_65, RecordKey, Recovery, Role, RoleStatement};
 use crate::rules::{self, Rule, Subject};
 use crate::state::IdentityState;
 
@@ -24,7 +26,7 @@ pub enum Refused {
     #[error("{0}")]
     Kerita(Refusal),
     /// A signer or an act names nothing of the previous state, a witness is named twice or
-    /// listed again, a next key stands where its digest belongs, or a signature does not verify.
+    /// listed again, or a signature does not verify.
     #[error("{0}")]
     Input(&'static str),
 }
@@ -49,16 +51,51 @@ impl Drafted {
     }
 }
 
+/// The digest an ML-DSA-65 key is committed by as a next key: the validator sees the key's type
+/// only in the rotation that exposes it, and refuses another there (`Rule::KeyType`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyCommitment(Primitive);
+
+impl KeyCommitment {
+    /// Refused for a key of another type.
+    pub fn new(key: &Primitive) -> Result<Self, Refusal> {
+        if key.code() == ML_DSA_65 {
+            rules::commitment(key).map(Self)
+        } else {
+            Err(Refusal::Invalid(format!(
+                "a next key under {}, where every key of a key set is an ML-DSA-65 key",
+                key.code()
+            )))
+        }
+    }
+
+    /// The commitment another party made of its own key, taken on trust: a digest does not show
+    /// the key's type. Refused for anything but a Blake3-256 digest, the only one a signature
+    /// exposes.
+    pub fn received(digest: Primitive) -> Result<Self, Refusal> {
+        if digest.code() == rules::DIGEST {
+            Ok(Self(digest))
+        } else {
+            Err(Refusal::Invalid(format!(
+                "{} where the digest of a next key stands",
+                digest.code()
+            )))
+        }
+    }
+
+    pub fn digest(&self) -> &Primitive {
+        &self.0
+    }
+}
+
 /// What a first device incepts an identity from.
 #[derive(Clone, Debug)]
 pub struct Inception {
     /// The device's key in the key set, the inception's one current key.
     pub key: Primitive,
-    /// The digest of the device's next key.
-    pub next: Primitive,
+    pub next: KeyCommitment,
     pub record_key: RecordKey,
-    /// The digest of each recovery key, with its kind.
-    pub recovery: Vec<(Recovery, Primitive)>,
+    pub recovery: Vec<(Recovery, KeyCommitment)>,
     pub witnesses: Vec<Primitive>,
 }
 
@@ -68,15 +105,15 @@ pub struct Signer {
     /// The previous event's next-key digest its key is behind, by position.
     pub slot: usize,
     pub key: Primitive,
-    /// The digest of its next key, or none when its entry leaves with the rotation.
-    pub next: Option<Primitive>,
+    /// Its next key, or none when its entry leaves with the rotation.
+    pub next: Option<KeyCommitment>,
 }
 
 /// One act of a rotation (ADR-0017 DR-6, DR-16, DR-28, DR-29).
 #[derive(Clone, Debug)]
 pub enum Act {
     Link {
-        next: Primitive,
+        next: KeyCommitment,
         record_key: RecordKey,
     },
     Revoke {
@@ -88,19 +125,19 @@ pub enum Act {
     },
     AddRecovery {
         kind: Recovery,
-        next: Primitive,
+        next: KeyCommitment,
     },
     /// `old` is the recovery key's digest in the previous event.
     ReplaceRecovery {
         old: Primitive,
-        next: Primitive,
+        next: KeyCommitment,
     },
     DropRecovery {
         old: Primitive,
     },
     /// Adds the external co-signer, or replaces the one the previous event commits to.
     SetCoSigner {
-        next: Primitive,
+        next: KeyCommitment,
     },
     DropCoSigner,
     Witnesses {
@@ -109,25 +146,19 @@ pub enum Act {
     },
 }
 
-/// The digest a next key is committed by.
-pub fn commitment(key: &Primitive) -> Result<Primitive, Refusal> {
-    rules::commitment(key)
-}
-
 pub fn incept(inception: &Inception) -> Result<Drafted, Refused> {
-    digests(core::iter::once(&inception.next).chain(inception.recovery.iter().map(|(_, d)| d)))?;
-    if twice(&inception.witnesses) {
+    if rules::twice(&inception.witnesses) {
         return Err(Refused::Input("a witness named twice"));
     }
     let entries: Vec<(Primitive, Role)> = core::iter::once((
-        inception.next.clone(),
+        inception.next.digest().clone(),
         Role::Device(inception.record_key.clone()),
     ))
     .chain(
         inception
             .recovery
             .iter()
-            .map(|(kind, digest)| (digest.clone(), Role::Recovery(*kind))),
+            .map(|(kind, next)| (next.digest().clone(), Role::Recovery(*kind))),
     )
     .collect();
     let (next_digests, next_threshold, roles) = committed(entries)?;
@@ -145,7 +176,7 @@ pub fn incept(inception: &Inception) -> Result<Drafted, Refused> {
             ..Draft::default()
         },
     )?;
-    passing(None, event, roles, &[])
+    passing(None, event, roles)
 }
 
 /// A rotation that follows `previous`, signed by `signers` and carrying `acts`.
@@ -179,7 +210,6 @@ pub fn rotate(
     {
         return Err(Refused::Input("2 signers at one digest"));
     }
-    digests(fresh(&signers, acts))?;
     let entries = Entries::of(previous, &signers).with(acts)?;
     let (cuts, adds) = witness_changes(acts);
     let list = changed_list(state.witnesses(), &cuts, &adds)?;
@@ -201,8 +231,7 @@ pub fn rotate(
             ..Draft::default()
         },
     )?;
-    let exposed: Vec<(usize, usize)> = signers.iter().map(|s| s.slot).enumerate().collect();
-    passing(Some(previous), event, roles, &exposed)
+    passing(Some(previous), event, roles)
 }
 
 /// `message` with a witness's receipt attached: an indexed signature where the list the event
@@ -248,7 +277,10 @@ impl Entries {
             .enumerate()
             .map(
                 |(slot, (digest, role))| match signers.iter().find(|signer| signer.slot == slot) {
-                    Some(signer) => signer.next.clone().map(|next| (next, role.clone())),
+                    Some(signer) => signer
+                        .next
+                        .as_ref()
+                        .map(|next| (next.digest().clone(), role.clone())),
                     None => Some((digest.clone(), role.clone())),
                 },
             )
@@ -281,7 +313,7 @@ impl Entries {
             }
             Act::ReplaceRecovery { old, next } => {
                 if let Some((digest, _)) = self.recovery(old)? {
-                    *digest = next.clone();
+                    digest.clone_from(next.digest());
                 }
             }
             Act::DropRecovery { old } => {
@@ -291,7 +323,7 @@ impl Entries {
                 let replaced = self
                     .co_signer()
                     .and_then(Option::as_mut)
-                    .map(|(digest, _)| *digest = next.clone());
+                    .map(|(digest, _)| digest.clone_from(next.digest()));
                 if replaced.is_none() {
                     self.add(next, Role::CoSigner);
                 }
@@ -306,8 +338,8 @@ impl Entries {
         Ok(())
     }
 
-    fn add(&mut self, next: &Primitive, role: Role) {
-        self.added.push((next.clone(), role));
+    fn add(&mut self, next: &KeyCommitment, role: Role) {
+        self.added.push((next.digest().clone(), role));
     }
 
     fn device(&mut self, key: &RecordKey) -> Result<&mut Option<(Primitive, Role)>, Refused> {
@@ -342,42 +374,13 @@ impl Entries {
     }
 }
 
-/// The next-key digests a rotation's signers and acts bring.
-fn fresh<'a>(signers: &'a [&Signer], acts: &'a [Act]) -> impl Iterator<Item = &'a Primitive> {
-    let brought = acts.iter().filter_map(|act| match act {
-        Act::Link { next, .. }
-        | Act::AddRecovery { next, .. }
-        | Act::ReplaceRecovery { next, .. }
-        | Act::SetCoSigner { next } => Some(next),
-        Act::Revoke { .. }
-        | Act::ReplaceRecordKey { .. }
-        | Act::DropRecovery { .. }
-        | Act::DropCoSigner
-        | Act::Witnesses { .. } => None,
-    });
-    signers
-        .iter()
-        .filter_map(|s| s.next.as_ref())
-        .chain(brought)
-}
-
-/// Refuses a next key given where its digest stands: `kerita` refuses an event that commits to
-/// no digest, and exposes a digest under the crate's code alone.
-fn digests<'a>(mut next: impl Iterator<Item = &'a Primitive>) -> Result<(), Refused> {
-    if next.all(|digest| digest.code() == rules::DIGEST) {
-        Ok(())
-    } else {
-        Err(Refused::Input("a next key where its digest stands"))
-    }
-}
-
 /// The list a rotation sets, refused where `kerita` refuses its cuts and adds.
 fn changed_list(
     previous: &[Primitive],
     cuts: &[Primitive],
     adds: &[Primitive],
 ) -> Result<Vec<Primitive>, Refused> {
-    if twice(cuts) || twice(adds) {
+    if rules::twice(cuts) || rules::twice(adds) {
         return Err(Refused::Input("a witness named twice"));
     }
     if !cuts.iter().all(|w| previous.contains(w)) {
@@ -391,11 +394,6 @@ fn changed_list(
         ));
     }
     Ok(rules::listed(previous, cuts, adds))
-}
-
-fn twice(witnesses: &[Primitive]) -> bool {
-    let distinct: BTreeSet<&str> = witnesses.iter().map(Primitive::to_text).collect();
-    distinct.len() != witnesses.len()
 }
 
 fn witness_changes(acts: &[Act]) -> (Vec<Primitive>, Vec<Primitive>) {
@@ -431,17 +429,17 @@ fn committed(
     ))
 }
 
+/// `rules::signers` has nothing to refuse here: a rotation copies each signer's weight from the
+/// commitment.
 fn passing(
     previous: Option<&IdentityState>,
     event: Event,
     roles: RoleStatement,
-    exposed: &[(usize, usize)],
 ) -> Result<Drafted, Refused> {
     rules::check(&Subject {
         previous,
         event: &event,
         roles: &roles,
-        exposed,
     })
     .map_err(Refused::Rule)?;
     Ok(Drafted { event, roles })

@@ -4,7 +4,7 @@
 use alloc::borrow::ToOwned;
 use alloc::string::String;
 
-use crate::primitive::Refusal;
+use crate::primitive::{Refusal, head};
 use crate::subset;
 
 /// A group header: its code in the small form (`-K`), and how many quadlets the group holds.
@@ -15,7 +15,7 @@ pub struct Group {
 }
 
 /// The largest length a small count code carries.
-const SMALL: usize = 64 * 64 - 1;
+pub(crate) const SMALL: usize = 64 * 64 - 1;
 
 /// A CESR version a genus-version code names: `-_AAACAA` names 2.00.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,32 +86,38 @@ pub fn read(text: &str) -> Result<(Group, usize), Refusal> {
     ))
 }
 
-/// The header of a group of `quadlets` quadlets with the code given in the small form.
-pub fn write(code: &str, quadlets: usize) -> String {
-    if quadlets <= SMALL {
-        alloc::format!("{code}{}", encode(quadlets, 2))
-    } else {
-        alloc::format!("-{code}{}", encode(quadlets, 5))
+/// The header of a group of `quadlets` quadlets with the code given in the small form; a code
+/// outside the subset is unsupported, and a group longer than a big header counts is malformed.
+pub fn write(code: &str, quadlets: usize) -> Result<String, Refusal> {
+    if !subset::COUNTERS.contains(&code) {
+        return Err(Refusal::Unsupported(code.to_owned()));
     }
+    let (big, width) = if quadlets <= SMALL { ("", 2) } else { ("-", 5) };
+    let digits = encode(quadlets, width).ok_or_else(|| {
+        Refusal::Malformed(alloc::format!("{code}: a group of {quadlets} quadlets"))
+    })?;
+    Ok(alloc::format!("{big}{code}{digits}"))
 }
 
 /// The Base64 digits of `text` as a number, big-endian.
-pub fn decode(text: &str) -> Option<usize> {
+fn decode(text: &str) -> Option<usize> {
     text.bytes()
         .try_fold(0usize, |n, b| Some(n.checked_mul(64)? + digit(b)?))
 }
 
-/// `n` in `width` Base64 digits, big-endian.
-pub fn encode(n: usize, width: usize) -> String {
-    (0..width)
-        .rev()
-        .map(|place| {
-            let value = n
-                .checked_shr(u32::try_from(6 * place).unwrap_or(u32::MAX))
-                .unwrap_or(0);
-            char::from(ALPHABET.get(value % 64).copied().unwrap_or(b'A'))
-        })
-        .collect()
+/// `n` in `width` Base64 digits, big-endian; none when it takes more.
+pub(crate) fn encode(n: usize, width: usize) -> Option<String> {
+    let mut rest = n;
+    let mut digits = alloc::vec![b'A'; width];
+    for digit in digits.iter_mut().rev() {
+        *digit = *ALPHABET.get(rest % 64)?;
+        rest /= 64;
+    }
+    if rest == 0 {
+        String::from_utf8(digits).ok()
+    } else {
+        None
+    }
 }
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -120,14 +126,12 @@ fn digit(b: u8) -> Option<usize> {
     ALPHABET.iter().position(|&a| a == b)
 }
 
-fn head(text: &str) -> &str {
-    text.get(..8).unwrap_or(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A group's header reads to its code and length and is written back, small up to 4,095
+    /// quadlets and big past them.
     #[test]
     fn small_and_big_headers_read_and_write() {
         assert_eq!(
@@ -160,15 +164,31 @@ mod tests {
                 8
             ))
         );
-        assert_eq!(write("-K", 22), "-KAW");
-        assert_eq!(write("-C", 4096), "--CAABAA");
+        assert_eq!(write("-K", 22).unwrap(), "-KAW");
+        assert_eq!(write("-J", 4_095).unwrap(), "-J__");
+        assert_eq!(write("-C", 4_096).unwrap(), "--CAABAA");
+        assert_eq!(write("-C", 1_073_741_823).unwrap(), "--C_____");
     }
 
+    /// A group longer than 5 digits count is refused, not written with the digits that fit.
+    #[test]
+    fn a_group_too_long_for_a_header_is_not_written() {
+        assert!(matches!(
+            write("-K", 1_073_741_824),
+            Err(Refusal::Malformed(_))
+        ));
+    }
+
+    /// A count code outside the subset is unsupported, read or written.
     #[test]
     fn a_group_outside_the_subset_is_unsupported() {
-        assert_eq!(read("-AAB"), Err(Refusal::Unsupported("-A".to_owned())));
+        let unsupported = Refusal::Unsupported("-A".to_owned());
+        assert_eq!(read("-AAB"), Err(unsupported.clone()));
+        assert_eq!(write("-A", 1), Err(unsupported));
     }
 
+    /// A genus-version code names the version its digits hold, and another count code names none;
+    /// a cut one is malformed.
     #[test]
     fn a_genus_version_code_names_its_version() {
         assert_eq!(genus_version(b"-_AAACAA-FAu"), Ok(Some((CESR_2_00, 8))));

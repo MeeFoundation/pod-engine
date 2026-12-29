@@ -19,6 +19,8 @@ pub enum SignatureCode {
     ECDSA256r1Sig,
     /// Ed448 114-byte signature.
     Ed448Sig,
+    /// ML-DSA-65 3,309-byte signature.
+    MLDSA65Sig,
 }
 
 impl Sealed for SignatureCode {}
@@ -30,6 +32,7 @@ impl CesrCode for SignatureCode {
             Self::ECDSA256k1Sig => MatterCode::ECDSA256k1Sig,
             Self::ECDSA256r1Sig => MatterCode::ECDSA256r1Sig,
             Self::Ed448Sig => MatterCode::Ed448Sig,
+            Self::MLDSA65Sig => MatterCode::MLDSA65Sig,
         }
     }
 
@@ -39,6 +42,7 @@ impl CesrCode for SignatureCode {
             Self::ECDSA256k1Sig => "0C",
             Self::ECDSA256r1Sig => "0I",
             Self::Ed448Sig => "1AAE",
+            Self::MLDSA65Sig => "1AAV",
         }
     }
 }
@@ -52,6 +56,7 @@ impl TryFrom<MatterCode> for SignatureCode {
             MatterCode::ECDSA256k1Sig => Ok(Self::ECDSA256k1Sig),
             MatterCode::ECDSA256r1Sig => Ok(Self::ECDSA256r1Sig),
             MatterCode::Ed448Sig => Ok(Self::Ed448Sig),
+            MatterCode::MLDSA65Sig => Ok(Self::MLDSA65Sig),
             _ => Err(ValidationError::UnknownMatterCode(code.to_string())),
         }
     }
@@ -75,6 +80,7 @@ mod tests {
             (SignatureCode::ECDSA256k1Sig, MatterCode::ECDSA256k1Sig),
             (SignatureCode::ECDSA256r1Sig, MatterCode::ECDSA256r1Sig),
             (SignatureCode::Ed448Sig, MatterCode::Ed448Sig),
+            (SignatureCode::MLDSA65Sig, MatterCode::MLDSA65Sig),
         ];
         for (sc, mc) in codes {
             assert_eq!(sc.to_matter_code(), mc);

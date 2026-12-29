@@ -18,7 +18,7 @@ pub struct Case {
 
 fn link(name: &str) -> Act {
     Act::Link {
-        next: key(name, 1).digest(),
+        next: key(name, 1).commitment(),
         record_key: record(name),
     }
 }
@@ -96,11 +96,11 @@ fn operator(alice: &Alice) -> Case {
         &[signer(0, "phone", 2), signer(2, "laptop", 1)],
         &[
             Act::SetCoSigner {
-                next: key("tellipod-co-signer", 3).digest(),
+                next: key("tellipod-co-signer", 3).commitment(),
             },
             Act::AddRecovery {
                 kind: Recovery::Service,
-                next: key("tellipod-service", 3).digest(),
+                next: key("tellipod-service", 3).commitment(),
             },
         ],
     )
@@ -122,11 +122,11 @@ fn operator(alice: &Alice) -> Case {
                 adds: prefixes(a),
             },
             Act::SetCoSigner {
-                next: key("company-co-signer", 4).digest(),
+                next: key("company-co-signer", 4).commitment(),
             },
             Act::ReplaceRecovery {
                 old: key("tellipod-service", 3).digest(),
-                next: key("company-service", 4).digest(),
+                next: key("company-service", 4).commitment(),
             },
         ],
     )

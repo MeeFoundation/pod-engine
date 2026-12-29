@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 const LIMITS: Limits = Limits {
     body: 16_384,
-    list: 384,
-    attachments: 4_096,
+    list: 2_048,
+    attachments: 8_192,
 };
 
 /// One validator's view: each AID's key state and accepted events, and the messages it accepted,
@@ -24,6 +24,10 @@ const LIMITS: Limits = Limits {
 struct View {
     kels: BTreeMap<String, (KeyState, Vec<Event>)>,
     accepted: BTreeMap<String, Vec<(Message, Validator)>>,
+}
+
+fn saids(events: &[Event]) -> Vec<Primitive> {
+    events.iter().map(|e| e.said().clone()).collect()
 }
 
 /// Who a step of the corpus was checked by, as the oracle recorded it.
@@ -46,8 +50,9 @@ impl View {
             .or_else(|| known.and_then(|(s, _)| s.delegator()))
             .map(|d| d.to_text().to_owned());
         let empty = Vec::new();
+        let accepted = known.map_or_else(Vec::new, |(_, e)| saids(e));
         let context = Context {
-            accepted: known.map_or(&empty, |(_, e)| e),
+            accepted: &accepted,
             delegator: delegator
                 .as_ref()
                 .and_then(|d| self.kels.get(d))
@@ -358,27 +363,27 @@ fn refold(id: &str, validator: &View) -> Result<usize, String> {
                     .iter()
                     .try_fold(
                         (None, Vec::new()),
-                        |(state, mut events), (message, checked)| {
+                        |(state, mut saids), (message, checked)| {
                             let context = Context {
-                                accepted: &events,
+                                accepted: &saids,
                                 delegator,
                                 validator: *checked,
                             };
                             let next = KeyState::accept(state.as_ref(), message, context)?;
-                            events.push(message.event().clone());
-                            Ok::<_, Verdict>((Some(next), events))
+                            saids.push(message.event().said().clone());
+                            Ok::<_, Verdict>((Some(next), saids))
                         },
                     )
-                    .and_then(|(state, events)| {
+                    .and_then(|(state, saids)| {
                         state
-                            .map(|s| (s, events))
+                            .map(|s| (s, saids))
                             .ok_or_else(|| Verdict::Refused(Refusal::Invalid("empty".to_owned())))
                     })
             };
-            let (folded, folded_events) =
+            let (folded, folded_saids) =
                 folded.map_err(|verdict| format!("{id}: {prefix} refolded to {verdict:?}"))?;
             assert_eq!(&folded, state, "{id}: {prefix} refolded");
-            assert_eq!(&folded_events, events, "{id}: {prefix} events refolded");
+            assert_eq!(folded_saids, saids(events), "{id}: {prefix} SAIDs refolded");
             Ok(1)
         })
         .sum()

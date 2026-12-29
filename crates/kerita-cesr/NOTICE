@@ -6,9 +6,10 @@ This crate contains material from the following projects.
 keripy — https://github.com/WebOfTrust/keripy
   Copyright the keripy contributors (WebOfTrust).
   Licensed under the Apache License, Version 2.0.
-  Used for: test cases, copied verbatim from keripy's tests, under
-  tests/corpus/keripy/. Each case names the keripy commit and the test it came
-  from.
+  Used for: test cases under tests/corpus/keripy/, copied verbatim from
+  keripy's tests or built with keripy by the oracle's generators
+  (crates/kerita/oracle/). Each case names which, with the keripy commit and
+  the test or generator it came from.
 
 cesr-rs — https://github.com/devrandom-labs/cesr
   Copyright (c) Joel DSouza.

@@ -50,7 +50,7 @@ exceptions = [
   { crate = "uniffi_pipeline", allow = ["MPL-2.0"] },
   { crate = "uniffi_udl", allow = ["MPL-2.0"] },
 ]
-# Workspace crates are unpublished and carry no license field.
+# Workspace crates are unpublished, and not every one carries a license field.
 private = { ignore = true }
 
 [sources]
