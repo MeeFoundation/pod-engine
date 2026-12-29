@@ -298,8 +298,10 @@ fn a_change_of_operator_is_one_rotation() {
     assert_eq!(kel.witnesses(), prefixes(a));
 }
 
-/// Not drafted: a rotation whose one signer's commitment carries 1/2, and the linking of a
-/// 33rd device, refused under the rule on 32 devices where the 32nd is drafted.
+/// Not drafted: a rotation whose one signer's commitment carries 1/2; one digest given to a
+/// signer and to the device it links, or to the external co-signer and to the recovery service;
+/// and the linking of a 33rd device, refused under the rule on 32 devices where the 32nd is
+/// drafted.
 #[test]
 fn a_draft_the_rules_refuse_is_not_drafted() {
     let alice = Alice::new();
@@ -310,6 +312,27 @@ fn a_draft_the_rules_refuse_is_not_drafted() {
     ));
 
     let pair = [signer(0, "phone", 2), signer(2, "laptop", 1)];
+    let shared = key("shared", 0).digest();
+    let two_roles = [
+        Act::SetCoSigner {
+            next: shared.clone(),
+        },
+        Act::AddRecovery {
+            kind: Recovery::Service,
+            next: shared,
+        },
+    ];
+    let two_devices = [Act::Link {
+        next: key("phone", 3).digest(),
+        record_key: record("tablet"),
+    }];
+    for acts in [&two_roles[..], &two_devices[..]] {
+        assert_eq!(
+            draft::rotate(kel.state(), &pair, acts),
+            Err(Refused::Rule(Rule::NextKeyTwice))
+        );
+    }
+
     let many: Vec<Act> = (0..30).map(|n| link(&format!("extra-{n}"))).collect();
     let full = draft::rotate(kel.state(), &pair, &many).unwrap();
     assert_eq!(full.roles.record_keys().count(), 32);

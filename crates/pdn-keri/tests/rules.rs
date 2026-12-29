@@ -454,6 +454,44 @@ fn a_signature_that_exposes_nothing_counts_as_none() {
     assert_eq!(kel.ask_unreceipted(&by(None)).map(|_| ()), waits);
 }
 
+/// Rotation 2 and the inception, whose next-key digests all differ, are accepted. Refused, where
+/// `kerita` accepts each: rotation 2 with the phone's new digest in the tablet's entry too, which
+/// would let the phone's key sign at both and rotate alone, and with one digest as the external
+/// co-signer's and the recovery service's; and the inception with the phone's digest as the
+/// paper's.
+#[test]
+fn a_next_key_digest_stands_in_one_entry() {
+    let alice = Alice::new();
+    let kel = alice.with_laptop();
+    assert!(kel.ask(&form(&alice, &kel, |_, _| {})).is_ok());
+
+    let in_two_devices = form(&alice, &kel, |d, _| {
+        d.next_digests[3] = d.next_digests[0].clone();
+    });
+    let in_two_roles = form(&alice, &kel, |d, roles| {
+        for role in [Role::CoSigner, Role::Recovery(Recovery::Service)] {
+            d.next_digests.push(key("shared", 0).digest());
+            roles.push(role);
+        }
+        d.next_threshold = Some(fitted(roles));
+    });
+    for twice in [in_two_devices, in_two_roles] {
+        kerita_accepts(&kel, twice.message());
+        assert_eq!(refused(&kel, &twice), Rule::NextKeyTwice);
+    }
+
+    let phone = key("phone", 0);
+    let by_phone: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, None)];
+    let kel = Kel::new();
+    let distinct = inception(&alice, Ilk::Inception, by_phone, |_| {});
+    assert!(kel.ask(&distinct).is_ok());
+    let twice = inception(&alice, Ilk::Inception, by_phone, |d| {
+        d.next_digests[1] = d.next_digests[0].clone();
+    });
+    assert!(KeyState::accept(None, twice.message(), Context::default()).is_ok());
+    assert_eq!(refused(&kel, &twice), Rule::NextKeyTwice);
+}
+
 /// The paper's digest, carried forward under recovery by paper, is accepted. Refused: the same
 /// digest under the role of a device and under recovery by the service, and the tablet's digest
 /// carried forward under recovery by paper, where it would weigh 1.

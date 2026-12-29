@@ -37,6 +37,8 @@ pub enum Rule {
     Statement,
     #[error("a role statement of another number of entries than the event has next keys")]
     Entries,
+    #[error("a next-key digest listed twice")]
+    NextKeyTwice,
     #[error("a threshold that is no single clause of fractional weights")]
     Threshold,
     #[error("a weight other than its role's")]
@@ -90,6 +92,7 @@ pub(crate) fn check(subject: &Subject<'_>) -> Result<Passed, Rule> {
     shape(subject)?;
     key_types(subject.event)?;
     statement(subject.event, subject.roles)?;
+    next_keys(subject.event)?;
     weights(subject.event, subject.roles)?;
     committed(subject)?;
     carried(subject)?;
@@ -212,6 +215,17 @@ fn statement(event: &Event, roles: &RoleStatement) -> Result<(), Rule> {
     }
 }
 
+/// One key under 2 digests would sign at both and alone carry the weight of 2 parties.
+fn next_keys(event: &Event) -> Result<(), Rule> {
+    let digests = event.next_digests();
+    let distinct: BTreeSet<&str> = digests.iter().map(Primitive::to_text).collect();
+    if distinct.len() == digests.len() {
+        Ok(())
+    } else {
+        Err(Rule::NextKeyTwice)
+    }
+}
+
 fn weights(event: &Event, roles: &RoleStatement) -> Result<(), Rule> {
     clause(event.key_threshold())?;
     let next = clause(event.next_threshold())?;
@@ -277,7 +291,6 @@ fn carried(subject: &Subject<'_>) -> Result<(), Rule> {
         .iter()
         .map(Primitive::to_text)
         .zip(previous.roles().roles())
-        .rev()
         .collect();
     let kept = subject
         .event
