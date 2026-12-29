@@ -655,9 +655,10 @@ impl<'a, R: Records> Info<'a, R> {
         Ok(out)
     }
 
-    /// The subject `about` names: one claims are already about, by id or by name as a person
-    /// says it, so a second claim about Ginger is about the same Ginger; otherwise a new one, of
-    /// `type_id` or the default subject type.
+    /// The subject a claim about `about` takes: the one with that id, which is how a writer
+    /// picks any member's subject; else the writer's own of that name, case and spacing
+    /// ignored; else a new one, of `type_id` or the default subject type. A subject is the
+    /// member's whose claim about it is the oldest.
     ///
     /// # Errors
     ///
@@ -670,14 +671,12 @@ impl<'a, R: Records> Info<'a, R> {
                 "a claim has to be about someone or something: 'about' is empty".to_owned(),
             ));
         }
-        for subject in self.subject_views()? {
-            if subject.name == about || same_name(subject_label(&subject), about) {
-                return Ok(Subject {
-                    display_name: subject_label(&subject).to_owned(),
-                    subject_id: subject.name,
-                    type_id: subject.type_id,
-                });
-            }
+        if let Some(subject) = self.standing_subject(about)? {
+            return Ok(Subject {
+                display_name: subject_label(&subject).to_owned(),
+                subject_id: subject.name,
+                type_id: subject.type_id,
+            });
         }
         let type_id = type_id.unwrap_or(&self.types.default_subject).to_owned();
         self.handle.get_type(&TypeId::new(&type_id))?;
@@ -686,6 +685,33 @@ impl<'a, R: Records> Info<'a, R> {
             display_name: about.to_owned(),
             type_id,
         })
+    }
+
+    /// The subject whose id is `about`, else the writer's own that `about` names.
+    fn standing_subject(&self, about: &str) -> Result<Option<SubjectView>, GraphError> {
+        let mut subjects = self.subject_views()?;
+        if let Some(picked) = subjects.iter().position(|s| s.name == about) {
+            return Ok(Some(subjects.swap_remove(picked)));
+        }
+        let writer = self.records.identity().to_string();
+        for subject in subjects {
+            if same_name(subject_label(&subject), about)
+                && self.namer(&subject)?.as_ref() == Some(&writer)
+            {
+                return Ok(Some(subject));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The member whose claim about the subject is the oldest.
+    fn namer(&self, subject: &SubjectView) -> Result<Option<String>, GraphError> {
+        let claims = self.handle.find(&Find {
+            query: None,
+            subjects: Some(std::slice::from_ref(&subject.subject_id)),
+            kind: Some(KIND),
+        })?;
+        Ok(claims.into_iter().next().map(|c| c.author))
     }
 
     fn subject_views(&self) -> Result<Vec<SubjectView>, GraphError> {

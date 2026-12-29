@@ -93,8 +93,8 @@ fn claim(subject: info::Subject, brand: &str, at: u64) -> NewClaim {
     }
 }
 
-/// A claim one member makes is read by the other from their own graph once it arrives, about
-/// the same subject; a second claim about that subject by name is about the same subject.
+/// A claim one member makes is read by the other from their own graph once it arrives; a
+/// second claim on the picked subject is about the same subject.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claim_one_member_makes_is_read_by_the_other() -> Result<()> {
     let pod = TwoMembers::new().await?;
@@ -121,8 +121,8 @@ async fn a_claim_one_member_makes_is_read_by_the_other() -> Result<()> {
     assert_eq!(found[0].value, made.value);
     assert_eq!(found[0].issued_by, pod.owner.to_string());
 
-    let same = bob.subject_for("  ginger ", None)?;
-    assert_eq!(same.subject_id, ginger.subject_id);
+    let same = bob.subject_for(&ginger.subject_id, None)?;
+    assert_eq!(same, ginger);
     bob.make(claim(same, "Amoxil", 2_000)).await?;
     let both = eventually(|| async {
         alice.catch_up().await?;
@@ -138,6 +138,51 @@ async fn a_claim_one_member_makes_is_read_by_the_other() -> Result<()> {
     let amoxil = alice.find(Some(&query), None)?;
     assert_eq!(amoxil.len(), 1);
     assert_eq!(amoxil[0].issued_by, pod.member.to_string());
+    Ok(())
+}
+
+/// A name typed without a pick reaches the writer's own subject of that name and never
+/// another member's, also after the writer picked the other's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_typed_name_takes_only_the_writers_own_subject() -> Result<()> {
+    let pod = TwoMembers::new().await?;
+    let (alices_records, bobs_records) = (pod.records(pod.owner), pod.records(pod.member));
+    let (alices, bobs) = (
+        Device::new(&pod, pod.owner)?,
+        Device::new(&pod, pod.member)?,
+    );
+    let (alice, bob) = (alices.info(&alices_records)?, bobs.info(&bobs_records)?);
+
+    let alices_ginger = alice.subject_for("Ginger", None)?;
+    let made = alice
+        .make(claim(alices_ginger.clone(), "Clavamox", 1_000))
+        .await?;
+    let arrived = eventually(|| async {
+        bob.catch_up().await?;
+        Ok(!bob.get(&made.claim_id)?.is_empty())
+    })
+    .await?;
+    ensure!(arrived, "Bob never read Alice's claim");
+
+    let bobs_ginger = bob.subject_for("  ginger ", None)?;
+    assert_ne!(bobs_ginger.subject_id, alices_ginger.subject_id);
+    bob.make(claim(alices_ginger.clone(), "Synulox", 2_000))
+        .await?;
+    bob.make(claim(bobs_ginger.clone(), "Amoxil", 3_000))
+        .await?;
+    assert_eq!(
+        bob.subject_for("GINGER", None)?.subject_id,
+        bobs_ginger.subject_id
+    );
+
+    let both = eventually(|| async {
+        alice.catch_up().await?;
+        Ok(alice.subjects()?.len() == 2)
+    })
+    .await?;
+    ensure!(both, "Alice never read Bob's Ginger");
+    assert_eq!(alice.subject_for("ginger", None)?, alices_ginger);
+    assert_eq!(alice.find(None, Some("Ginger"))?.len(), 3);
     Ok(())
 }
 
