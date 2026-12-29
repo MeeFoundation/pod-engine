@@ -123,6 +123,8 @@ impl Run {
 pub struct Client {
     graph: Arc<Graph>,
     name: String,
+    /// The one partition it is limited to, where it works inside one.
+    within: Option<String>,
     /// For the client a materialization is given: the registration it was made for.
     registration: Option<u64>,
 }
@@ -132,6 +134,7 @@ impl Client {
         Self {
             graph,
             name,
+            within: None,
             registration: None,
         }
     }
@@ -140,14 +143,35 @@ impl Client {
         &self.name
     }
 
-    /// The partitions it is granted now.
+    /// The partitions it reaches now: those granted, or the one it is limited to while that
+    /// one is granted.
     pub fn granted(&self) -> Vec<String> {
-        self.graph.granted(&self.name)
+        let mut granted = self.graph.granted(&self.name);
+        if let Some(within) = &self.within {
+            granted.retain(|p| p == within);
+        }
+        granted
     }
 
-    /// A handle on every partition the client is granted when each query runs.
+    /// This client limited to one of its partitions: it reads, writes and announces in that one
+    /// alone, and reaches no other again.
+    ///
+    /// # Errors
+    ///
+    /// Where the client does not reach the partition.
+    pub fn within(self, partition: impl Into<String>) -> GraphResult<Self> {
+        let partition = partition.into();
+        self.permit_partition(&partition)?;
+        Ok(Self {
+            within: Some(partition),
+            ..self
+        })
+    }
+
+    /// A handle on every partition the client reaches when each query runs.
     pub fn handle(&self) -> Handle {
-        Handle::granted(Arc::clone(&self.graph), self.name.clone(), None)
+        let within = self.within.clone().map(|p| vec![p]);
+        Handle::granted(Arc::clone(&self.graph), self.name.clone(), within)
     }
 
     /// A handle on some of its partitions.
@@ -334,7 +358,8 @@ impl Graph {
     }
 
     /// Call every materialization registered for the events' types, once for each partition those
-    /// events name and its client is granted, one after another. One that fails does not stop the
+    /// events name and its client is granted, with a client limited to that partition, one after
+    /// another. One that fails does not stop the
     /// others. A call waits while the same client's materialization of the same partition runs,
     /// and the calls that wait share one run after it. A materialization delivers no event.
     pub async fn deliver(self: &Arc<Self>, events: &[Event]) -> Vec<Delivery> {
@@ -371,11 +396,15 @@ impl Graph {
                 if events.is_empty() {
                     continue;
                 }
+                let limited = Client {
+                    within: Some((*partition).to_owned()),
+                    ..client.clone()
+                };
                 let result = self
                     .run_of(&kind, partition)
                     .after(
                         materializer.as_ref(),
-                        &client,
+                        &limited,
                         registration,
                         partition,
                         events,

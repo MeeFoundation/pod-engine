@@ -303,7 +303,8 @@ impl<'a, R: Records> Notes<'a, R> {
         partition: impl Into<String>,
     ) -> Result<Self, GraphError> {
         let partition = partition.into();
-        let handle = client.handle_in([partition.clone()])?;
+        let client = client.within(partition.clone())?;
+        let handle = client.handle();
         Ok(Self {
             records,
             client,

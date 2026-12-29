@@ -263,6 +263,120 @@ fn a_clients_handle_is_held_to_its_grant_when_each_query_runs() {
     );
 }
 
+#[test]
+fn a_client_limited_to_one_partition_reaches_no_other() {
+    let device = opened();
+    let graph = &device.graph;
+    graph
+        .write(NOTES, note(GINGER, "n1", "alice", 1, "vet"))
+        .expect("the call succeeds");
+    graph
+        .write(NOTES, note(TRAVEL, "n2", "alice", 2, "passport"))
+        .expect("the call succeeds");
+    graph.grant(NOTES, [GINGER, TRAVEL]);
+    let client = graph
+        .client(NOTES)
+        .within(GINGER)
+        .expect("the call succeeds");
+    let handle = client.handle();
+    let not_granted = |partition: &str| GraphError::NotGranted {
+        client: NOTES.into(),
+        partition: partition.into(),
+    };
+
+    assert_eq!(client.granted(), [GINGER]);
+    assert_eq!(
+        handle.count(&Find::default()).expect("the call succeeds"),
+        1,
+        "a query naming no partition reads the one alone"
+    );
+    assert_eq!(client.handle_in([TRAVEL]).err(), Some(not_granted(TRAVEL)));
+    assert_eq!(
+        handle.named(TRAVEL, NOTES, "n2", "n2").err(),
+        Some(not_granted(TRAVEL))
+    );
+    assert_eq!(
+        client.clone().within(TRAVEL).err(),
+        Some(not_granted(TRAVEL))
+    );
+    assert_eq!(
+        client.write(NOTES, note(TRAVEL, "n3", "alice", 3, "food")),
+        Err(not_granted(TRAVEL))
+    );
+    assert_eq!(client.remove(NOTES, TRAVEL, "n2"), Err(not_granted(TRAVEL)));
+    assert_eq!(client.keys(NOTES, TRAVEL), Err(not_granted(TRAVEL)));
+    assert_eq!(
+        now(client.deliver(&[event(RECORDS, TRAVEL)])).unwrap_err(),
+        not_granted(TRAVEL)
+    );
+    assert_eq!(notes(graph, &[TRAVEL]), 1);
+
+    graph.grant(NOTES, [TRAVEL]);
+    assert_eq!(client.granted(), Vec::<String>::new());
+    assert_eq!(
+        handle.count(&Find::default()).err(),
+        Some(not_granted(GINGER))
+    );
+}
+
+/// A materialization that looks past the partition it was called for, keeping what it was told.
+#[derive(Default)]
+struct Peeks {
+    seen: Mutex<Vec<(usize, Result<(), GraphError>)>>,
+}
+
+impl Materializer for Peeks {
+    fn materialize<'a>(
+        &'a self,
+        client: &'a Client,
+        _partition: &'a str,
+        _events: &'a [Event],
+    ) -> Materializing<'a> {
+        Box::pin(async move {
+            let count = client
+                .handle()
+                .count(&Find::default())
+                .map_err(|e| e.to_string())?;
+            let wrote = client.write(NOTES, note(TRAVEL, "n3", "alice", 3, "food"));
+            self.seen
+                .lock()
+                .expect("what it saw")
+                .push((count, wrote.map(|_| ())));
+            Ok(Report::default())
+        })
+    }
+}
+
+#[test]
+fn a_materialization_reaches_only_the_partition_it_is_called_for() {
+    let device = opened();
+    let graph = &device.graph;
+    graph
+        .write(NOTES, note(GINGER, "n1", "alice", 1, "vet"))
+        .expect("the call succeeds");
+    graph
+        .write(NOTES, note(TRAVEL, "n2", "alice", 2, "passport"))
+        .expect("the call succeeds");
+    graph.grant(NOTES, [GINGER, TRAVEL]);
+    let peeks = Arc::new(Peeks::default());
+    graph
+        .register_materializer(NOTES, &[RECORDS], peeks.clone())
+        .expect("the call succeeds");
+
+    together([graph.deliver(&[event(RECORDS, GINGER)])]);
+
+    assert_eq!(
+        *peeks.seen.lock().expect("what it saw"),
+        [(
+            1,
+            Err(GraphError::NotGranted {
+                client: NOTES.into(),
+                partition: TRAVEL.into()
+            })
+        )]
+    );
+}
+
 /// Answers `Pending` once, so that another delivery can be polled meanwhile.
 struct Yield(bool);
 

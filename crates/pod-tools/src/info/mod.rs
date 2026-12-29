@@ -295,7 +295,8 @@ impl<'a, R: Records> Info<'a, R> {
         types: &'a Types,
     ) -> Result<Self, GraphError> {
         let partition = partition.into();
-        let handle = client.handle_in([partition.clone()])?;
+        let client = client.within(partition.clone())?;
+        let handle = client.handle();
         Ok(Self {
             records,
             client,
