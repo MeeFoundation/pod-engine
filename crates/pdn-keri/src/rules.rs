@@ -45,6 +45,8 @@ pub enum Rule {
     Weight,
     #[error("more than one external co-signer")]
     CoSigners,
+    #[error("a current key listed twice")]
+    KeyTwice,
     #[error("a current key under no commitment of the previous event")]
     Uncommitted,
     #[error("a current key at another weight than its commitment's")]
@@ -94,6 +96,7 @@ pub(crate) fn check(subject: &Subject<'_>) -> Result<Passed, Rule> {
     statement(subject.event, subject.roles)?;
     next_keys(subject.event)?;
     weights(subject.event, subject.roles)?;
+    current_keys(subject.event)?;
     committed(subject)?;
     carried(subject)?;
     let dropped = devices(subject.previous, subject.roles)?;
@@ -217,13 +220,26 @@ fn statement(event: &Event, roles: &RoleStatement) -> Result<(), Rule> {
 
 /// One key under 2 digests would sign at both and alone carry the weight of 2 parties.
 fn next_keys(event: &Event) -> Result<(), Rule> {
-    let digests = event.next_digests();
-    let distinct: BTreeSet<&str> = digests.iter().map(Primitive::to_text).collect();
-    if distinct.len() == digests.len() {
-        Ok(())
-    } else {
+    if twice(event.next_digests()) {
         Err(Rule::NextKeyTwice)
+    } else {
+        Ok(())
     }
+}
+
+/// A copy of a key adds no weight, and a signature to verify.
+fn current_keys(event: &Event) -> Result<(), Rule> {
+    if twice(event.keys()) {
+        Err(Rule::KeyTwice)
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether `items` holds one primitive twice.
+pub(crate) fn twice(items: &[Primitive]) -> bool {
+    let distinct: BTreeSet<&str> = items.iter().map(Primitive::to_text).collect();
+    distinct.len() != items.len()
 }
 
 fn weights(event: &Event, roles: &RoleStatement) -> Result<(), Rule> {

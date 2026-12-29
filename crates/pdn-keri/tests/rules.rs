@@ -19,7 +19,7 @@ use pdn_keri::establishment::Establishment;
 use pdn_keri::roles::{Recovery, Role, RoleStatement};
 use pdn_keri::state::{Verdict, fold};
 use support::{
-    Alice, EdKey, Kel, P256Key, Signs, changed, fields, key, receipted, record, signed, signer,
+    Alice, EdKey, Kel, Key, P256Key, Signs, changed, fields, key, receipted, record, signed, signer,
 };
 
 const HALF: (u64, u64) = (1, 2);
@@ -393,6 +393,41 @@ fn the_current_keys_of_a_rotation_are_its_signers() {
         kel.ask(&drafted.establishment(message)),
         Err(Verdict::Kerita(Kerita::AwaitingSignatures))
     );
+}
+
+/// A rotation that lists each of its current keys once is accepted. Refused, where `kerita`
+/// accepts both and every copy has signed: the phone's key beside the laptop's and again after
+/// it, and the paper's key twice.
+#[test]
+fn a_current_key_stands_once() {
+    let alice = Alice::new();
+    let kel = alice.with_laptop();
+    let (phone, laptop, paper) = (key("phone", 2), key("laptop", 1), key("paper", 0));
+    let by_paper = draft::rotate(kel.state(), &[signer(1, "paper", 0)], &[]).unwrap();
+    let ask = |drafted: &Drafted, weight, by: &[(&Key, u32)]| {
+        let event = changed(&drafted.event, |d| {
+            d.keys = by.iter().map(|(key, _)| key.public()).collect();
+            d.key_threshold = Some(weights(&vec![weight; by.len()]));
+        });
+        let signers: Vec<(&dyn Signs, u32, Option<u32>)> = (0u32..)
+            .zip(by)
+            .map(|(index, &(key, slot))| -> (&dyn Signs, u32, Option<u32>) {
+                (key, index, Some(slot))
+            })
+            .collect();
+        let message = receipted(signed(&event, &signers), &kel.witnesses(), &alice.two());
+        kerita_accepts(&kel, &message);
+        kel.ask(&drafted.establishment(message)).map(|_| ())
+    };
+    let refused = Err(Verdict::Refused(Rule::KeyTwice));
+
+    let by_two = Alice::rotation_2(&kel);
+    assert_eq!(ask(&by_two, HALF, &[(&phone, 0), (&laptop, 2)]), Ok(()));
+    let again = [(&phone, 0), (&laptop, 2), (&phone, 0)];
+    assert_eq!(ask(&by_two, HALF, &again), refused);
+
+    assert_eq!(ask(&by_paper, ONE, &[(&paper, 1)]), Ok(()));
+    assert_eq!(ask(&by_paper, ONE, &[(&paper, 1), (&paper, 1)]), refused);
 }
 
 /// A signature for the recovery slot by a device's key exposes nothing: `kerita` counts the

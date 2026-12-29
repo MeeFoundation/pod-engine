@@ -1,8 +1,6 @@
 //! Drafts of an identity's establishment events from its acts, built to pass the rules, and a
 //! witness's receipt attached in the form its list takes. Spec: `pdn-keri/rotations`.
 
-use std::collections::BTreeSet;
-
 use kerita::event::{Draft, Event, Ilk, Seal};
 use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Primitive, Refusal};
@@ -116,7 +114,7 @@ pub fn commitment(key: &Primitive) -> Result<Primitive, Refusal> {
 
 pub fn incept(inception: &Inception) -> Result<Drafted, Refused> {
     digests(core::iter::once(&inception.next).chain(inception.recovery.iter().map(|(_, d)| d)))?;
-    if twice(&inception.witnesses) {
+    if rules::twice(&inception.witnesses) {
         return Err(Refused::Input("a witness named twice"));
     }
     let entries: Vec<(Primitive, Role)> = core::iter::once((
@@ -376,7 +374,7 @@ fn changed_list(
     cuts: &[Primitive],
     adds: &[Primitive],
 ) -> Result<Vec<Primitive>, Refused> {
-    if twice(cuts) || twice(adds) {
+    if rules::twice(cuts) || rules::twice(adds) {
         return Err(Refused::Input("a witness named twice"));
     }
     if !cuts.iter().all(|w| previous.contains(w)) {
@@ -390,11 +388,6 @@ fn changed_list(
         ));
     }
     Ok(rules::listed(previous, cuts, adds))
-}
-
-fn twice(witnesses: &[Primitive]) -> bool {
-    let distinct: BTreeSet<&str> = witnesses.iter().map(Primitive::to_text).collect();
-    distinct.len() != witnesses.len()
 }
 
 fn witness_changes(acts: &[Act]) -> (Vec<Primitive>, Vec<Primitive>) {
