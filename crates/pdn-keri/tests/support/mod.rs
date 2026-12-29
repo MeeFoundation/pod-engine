@@ -223,8 +223,15 @@ impl Kel {
         IdentityState::before_receipts(self.state.as_ref(), establishment, &self.events)
     }
 
+    /// Takes `establishment` in, holding the state the rules before receipts promise to the one
+    /// every rule reaches.
     pub fn accept(&mut self, establishment: Establishment) {
         let next = self.ask(&establishment).unwrap();
+        assert_eq!(
+            self.ask_unreceipted(&establishment).as_ref(),
+            Ok(&next),
+            "the 2 questions reach different states"
+        );
         self.events.push(establishment.message().event().clone());
         self.establishments.push(establishment);
         self.state = Some(next);

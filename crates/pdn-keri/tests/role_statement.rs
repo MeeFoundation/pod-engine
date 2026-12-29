@@ -8,11 +8,11 @@ mod support;
 
 use kerita::count;
 use kerita::primitive::{Primitive, Refusal};
-use pdn_keri::draft::{self, Act};
+use pdn_keri::draft::{self, Act, Inception};
 use pdn_keri::establishment::Establishment;
 use pdn_keri::roles::{DeviceId, RecordKey, Recovery, Role, RoleStatement};
 use proptest::prelude::*;
-use support::{Alice, LIMITS, P256Key, Signs, key, receipted, record, signed, signer};
+use support::{Alice, LIMITS, P256Key, Signs, key, prefixes, receipted, record, signed, signer};
 
 const LIMIT: usize = 4_096;
 /// The characters before the first entry: the count code, the domain tag and the SAID.
@@ -223,6 +223,43 @@ fn a_statement_is_read_under_the_limit_its_event_sets() {
     let three = ["phone", "laptop", "tablet"].map(|name| Role::Device(record(name)));
     let statement = RoleStatement::new(three.to_vec()).unwrap();
     let text = format!("{inception}{}", statement.text());
+    assert!(matches!(
+        Establishment::read(text.as_bytes(), &LIMITS),
+        Err(Refusal::OverLimit(_))
+    ));
+}
+
+/// An inception of one device without a recovery key is read, its statement exactly as large as
+/// its one next key allows: only a statement of devices alone reaches that size. Refused: the
+/// same inception followed by a statement with the smallest entry more, a paper's.
+#[test]
+fn a_statement_of_the_largest_size_its_event_allows_is_read() {
+    let alice = Alice::new();
+    let drafted = draft::incept(&Inception {
+        key: key("phone", 0).public(),
+        next: key("phone", 1).digest(),
+        record_key: record("phone"),
+        recovery: vec![],
+        witnesses: prefixes(&alice.tellipod),
+    })
+    .unwrap();
+    assert_eq!(drafted.roles.text().len(), FRAME + DEVICE);
+    let message = signed(&drafted.event, &[(&key("phone", 0), 0, None)]);
+    let establishment = drafted.establishment(receipted(message, &[], &alice.two()));
+    let text = establishment.to_text().unwrap();
+    assert_eq!(
+        Establishment::read(text.as_bytes(), &LIMITS),
+        Ok((establishment.clone(), text.len()))
+    );
+
+    let larger = RoleStatement::new(vec![
+        Role::Device(record("phone")),
+        Role::Recovery(Recovery::Paper),
+    ])
+    .unwrap();
+    assert_eq!(larger.text().len(), FRAME + DEVICE + 4);
+    let inception = establishment.message().to_text().unwrap();
+    let text = format!("{inception}{}", larger.text());
     assert!(matches!(
         Establishment::read(text.as_bytes(), &LIMITS),
         Err(Refusal::OverLimit(_))
