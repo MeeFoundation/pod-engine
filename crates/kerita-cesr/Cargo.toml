@@ -5,6 +5,7 @@ version = "0.1.0"
 edition = "2024"
 description = "The CESR 2.00 primitives a subset of KERI reads: keys, digests, signatures, numbers and count codes"
 license = "Apache-2.0"
+publish = false
 
 [dependencies]
 base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }

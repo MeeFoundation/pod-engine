@@ -2,15 +2,12 @@
 //! Spec: `kerita/key-state`, "Thresholds are numeric or weighted".
 
 use alloc::borrow::ToOwned;
-use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
-
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use core::num::{IntErrorKind, ParseIntError};
 
 use crate::primitive::{Primitive, Refusal};
-use kerita_cesr::number;
+use kerita_cesr::{bext, number};
 
 /// A key's weight: a reduced fraction from 0 to 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,15 +32,16 @@ impl Weight {
     }
 
     fn parse(text: &str) -> Result<Self, Refusal> {
-        let malformed = || Refusal::Malformed(alloc::format!("weight {text:?}"));
-        let (numerator, denominator) = match text.split_once('/') {
-            Some((n, d)) => (
-                n.parse().map_err(|_| malformed())?,
-                d.parse().map_err(|_| malformed())?,
-            ),
-            None => (text.parse().map_err(|_| malformed())?, 1),
+        let part = |digits: &str| {
+            digits.parse().map_err(|e: ParseIntError| match e.kind() {
+                IntErrorKind::PosOverflow => imprecise(),
+                _ => Refusal::Malformed(alloc::format!("weight {text:?}")),
+            })
         };
-        Self::new(numerator, denominator)
+        match text.split_once('/') {
+            Some((numerator, denominator)) => Self::new(part(numerator)?, part(denominator)?),
+            None => Self::new(part(text)?, 1),
+        }
     }
 
     pub fn numerator(self) -> u64 {
@@ -89,11 +87,8 @@ impl Clauses {
 impl Threshold {
     /// The threshold a native body's primitive holds: a number, or a Base64 string of weights.
     pub(crate) fn read(primitive: &Primitive) -> Result<Self, Refusal> {
-        if matches!(
-            primitive.code(),
-            "4A" | "5A" | "6A" | "7AAA" | "8AAA" | "9AAA"
-        ) {
-            let text = bext(primitive).replace('s', "/");
+        if let Some(text) = bext::text(primitive) {
+            let text = text.replace('s', "/");
             if text.contains(['k', 'v']) {
                 return Err(Refusal::Unsupported("a nested weight map".to_owned()));
             }
@@ -107,29 +102,18 @@ impl Threshold {
         }
     }
 
-    /// A weighted threshold whose clauses can each be met, as keripy demands, and whose common
-    /// denominator stays within the crate's arithmetic.
+    /// A weighted threshold whose clauses can each be met, as keripy demands, and whose weights
+    /// have a common denominator of 64 bits in each clause; past that it is unsupported.
     pub fn weighted(clauses: Vec<Vec<Weight>>) -> Result<Self, Refusal> {
         if clauses.is_empty() || clauses.iter().any(Vec::is_empty) {
             return Err(Refusal::Malformed("an empty clause".to_owned()));
         }
-        if clauses
-            .iter()
-            .flatten()
-            .try_fold(1u64, |l, w| lcm(l, w.denominator))
-            .is_none()
-        {
-            return Err(Refusal::Unsupported(
-                "weights past the crate's precision".to_owned(),
-            ));
-        }
-        if !clauses
-            .iter()
-            .all(|clause| reaches_one(clause, clause.iter()))
-        {
-            return Err(Refusal::Invalid(
-                "a clause whose weights sum below 1".to_owned(),
-            ));
+        for clause in &clauses {
+            if !reaches_one(clause, clause.iter()).ok_or_else(imprecise)? {
+                return Err(Refusal::Invalid(
+                    "a clause whose weights sum below 1".to_owned(),
+                ));
+            }
         }
         Ok(Self::Weighted(Clauses(clauses)))
     }
@@ -149,7 +133,7 @@ impl Threshold {
                     })
                     .collect::<Vec<_>>()
                     .join("a");
-                rawify(&text)
+                bext::primitive(&text)
             }
         }
     }
@@ -182,22 +166,25 @@ impl Threshold {
                     let weights = signing
                         .iter()
                         .filter_map(|&s| clause.get(s.checked_sub(first)?));
-                    reaches_one(clause, weights)
+                    reaches_one(clause, weights) == Some(true)
                 })
             }
         }
     }
 }
 
-/// Whether `weights`, some of `clause`'s, add up to at least 1.
-fn reaches_one<'w>(clause: &[Weight], weights: impl Iterator<Item = &'w Weight>) -> bool {
-    let Some(denominator) = clause.iter().try_fold(1u64, |l, w| lcm(l, w.denominator)) else {
-        return false;
-    };
+/// Whether `weights`, some of `clause`'s, add up to at least 1; none when the clause's common
+/// denominator does not fit 64 bits.
+fn reaches_one<'w>(clause: &[Weight], weights: impl Iterator<Item = &'w Weight>) -> Option<bool> {
+    let denominator = clause.iter().try_fold(1u64, |l, w| lcm(l, w.denominator))?;
     let total: u128 = weights
         .map(|w| u128::from(w.numerator) * u128::from(denominator / w.denominator))
         .sum();
-    total >= u128::from(denominator)
+    Some(total >= u128::from(denominator))
+}
+
+fn imprecise() -> Refusal {
+    Refusal::Unsupported("weights past the crate's precision".to_owned())
 }
 
 fn gcd(a: u64, b: u64) -> u64 {
@@ -206,51 +193,6 @@ fn gcd(a: u64, b: u64) -> u64 {
 
 fn lcm(a: u64, b: u64) -> Option<u64> {
     (a / gcd(a, b)).checked_mul(b)
-}
-
-/// The text a Base64 string primitive holds, as keripy's `Bexter` reads it.
-fn bext(primitive: &Primitive) -> String {
-    let lead = match primitive.code() {
-        "4A" | "7AAA" => 0,
-        "5A" | "8AAA" => 1,
-        _ => 2,
-    };
-    let mut padded = alloc::vec![0u8; lead];
-    padded.extend_from_slice(primitive.raw());
-    let encoded = URL_SAFE_NO_PAD.encode(&padded);
-    let wad = if lead == 0 {
-        usize::from(encoded.starts_with('A'))
-    } else {
-        (lead + 1) % 4
-    };
-    let text = encoded.get(wad..).unwrap_or_default();
-    text.strip_prefix('-').unwrap_or(text).to_owned()
-}
-
-/// The Base64 string primitive keripy's `Bexter` writes for `text`.
-fn rawify(text: &str) -> Result<Primitive, Refusal> {
-    let wad = |t: &str| (4 - t.len() % 4) % 4;
-    let escaped = if text.starts_with('-') || (text.starts_with('A') && wad(text) <= 1) {
-        alloc::format!("-{text}")
-    } else {
-        text.to_owned()
-    };
-    let base = alloc::format!("{}{escaped}", "A".repeat(wad(&escaped)));
-    let lead = (3 - escaped.len() % 4) % 3;
-    let decoded = URL_SAFE_NO_PAD
-        .decode(base.as_bytes())
-        .map_err(|e| Refusal::Malformed(alloc::format!("{text}: {e}")))?;
-    let raw = decoded.get(lead..).unwrap_or_default();
-    let code = ["4A", "5A", "6A"].get(lead).copied().unwrap_or("4A");
-    // A variable-size code: its soft part counts the quadlets of lead and value.
-    let mut padded = alloc::vec![0u8; lead];
-    padded.extend_from_slice(raw);
-    let quadlets = padded.len() / 3;
-    Primitive::read(&alloc::format!(
-        "{code}{}{}",
-        kerita_cesr::count::encode(quadlets, 2),
-        URL_SAFE_NO_PAD.encode(&padded)
-    ))
 }
 
 #[cfg(test)]
@@ -275,10 +217,17 @@ mod tests {
         assert!(!t.met_by(&[0, 0, 3]), "a signer counted twice");
     }
 
+    /// A weighted threshold is read back from the primitive written for it, 4,096 weights long as
+    /// well as 3.
     #[test]
     fn a_weighted_threshold_round_trips_through_its_primitive() {
-        let t = Threshold::weighted(alloc::vec![weights(&["1/2", "1/2", "1"])]).unwrap();
-        assert_eq!(Threshold::read(&t.primitive().unwrap()), Ok(t));
+        for clause in [
+            weights(&["1/2", "1/2", "1"]),
+            weights(&alloc::vec!["1/2"; 4_096]),
+        ] {
+            let t = Threshold::weighted(alloc::vec![clause]).unwrap();
+            assert_eq!(Threshold::read(&t.primitive().unwrap()), Ok(t));
+        }
     }
 
     /// A clause whose weights sum below 1 is refused, as keripy refuses it: no signers meet it.
@@ -299,6 +248,31 @@ mod tests {
         assert!(Threshold::weighted(alloc::vec![weights(&["1/2", "1/2"])]).is_ok());
     }
 
+    /// Weights whose common denominator fits 64 bits in each clause are read, however large it is
+    /// over all clauses together. Refused as unsupported: one clause past 64 bits, and a weight
+    /// with a term past them; as malformed, a weight that is no fraction.
+    #[test]
+    fn weights_are_read_to_64_bits_in_each_clause() {
+        let (first, second) = ("1/4294967311", "1/4294967357");
+        let apart =
+            Threshold::weighted(alloc::vec![weights(&["1", first]), weights(&["1", second])])
+                .unwrap();
+        assert!(apart.met_by(&[0, 2]));
+        assert!(!apart.met_by(&[0, 1, 3]));
+        assert_eq!(
+            Threshold::weighted(alloc::vec![weights(&["1", first, second])]),
+            Err(imprecise())
+        );
+        assert_eq!(Weight::parse("1/18446744073709551616"), Err(imprecise()));
+        assert_eq!(Weight::parse("18446744073709551616"), Err(imprecise()));
+        for text in ["1/", "/2", "-1", "1/2/4", ""] {
+            assert!(
+                matches!(Weight::parse(text), Err(Refusal::Malformed(_))),
+                "{text:?}"
+            );
+        }
+    }
+
     /// A count of 0 is met by no signature, as keripy's: an AID committing to it rotates no
     /// more.
     #[test]
@@ -316,6 +290,7 @@ mod tests {
         assert!(Threshold::Count(2).met_by(&[0, 1, 0]));
     }
 
+    /// A weight of 1 is written whole and any other as a reduced fraction, as keripy writes them.
     #[test]
     fn whole_weights_are_written_whole() {
         assert_eq!(alloc::format!("{}", Weight::parse("1/1").unwrap()), "1");

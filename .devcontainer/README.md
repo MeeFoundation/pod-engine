@@ -225,6 +225,10 @@ docker volume rm mee-pdn-home
 
 Then rebuild the devcontainer. The volume is recreated from the fresh image, so the new tools land. You will lose container-local user state (shell history, Codex device login, anything cached only inside `/home/vscode`); configured Sandcat tokens re-authenticate on the next start.
 
+### The KERI oracle and the fuzz targets run on the host
+
+`just keri-corpus`, `just keri-oracle`, `just keri-check` and `just keri-fuzz` run on a developer's machine and in the nightly pipeline. The oracle's image is built without mitmproxy's CA, so its downloads fail the certificate check in here, and it mounts the corpora by paths the `dind` service does not have. The devcontainer's image carries neither cargo-fuzz nor the nightly toolchain the targets build on. An ordinary `just test` reads the committed corpora and needs none of it.
+
 ### Disk taken by the stand's images
 
 The `dind` service keeps its images, build cache and containers in the `mee-pdn-dind` volume, which every `just build-image` adds to and nothing prunes. `docker system prune` inside the devcontainer reclaims what no container uses; removing the volume on the host with the devcontainer stopped (`docker volume rm mee-pdn-dind`) starts the daemon empty, and the next build fetches its base images again.

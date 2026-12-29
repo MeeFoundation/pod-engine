@@ -47,7 +47,7 @@ jobs:
         run: python3 -I scripts/check-deny-ignores.py
 
       - name: Check the tree against deny.toml
-        run: cargo deny check
+        run: cargo deny --locked check
 
   # Every test of the HTTP surface is a container test, so this job needs the
   # daemon and builds the pdn-node-http image itself.
@@ -100,9 +100,6 @@ jobs:
     # Two image builds' worth of keripy, a test run, and four targets of ten
     # minutes each.
     timeout-minutes: 90
-    env:
-      # Pinned, so a fuzzer's finding reproduces on the compiler that made it.
-      FUZZ_TOOLCHAIN: nightly-2026-07-13
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,7 +107,7 @@ jobs:
       - name: Install Rust toolchains
         run: |
           rustup toolchain install
-          rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+          cd crates/kerita/fuzz && rustup toolchain install
 
       - name: Install just, nextest and cargo-fuzz
         uses: ./.github/actions/install-tools

@@ -1,6 +1,11 @@
 //! The role statement an establishment event anchors, and the device id it gives each device.
 //! Spec: `pdn-keri/role-statement`.
 
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use kerita::count;
 use kerita::primitive::{Primitive, Refusal};
 
@@ -91,7 +96,7 @@ impl RoleStatement {
             let content = format!("{}{said}{entries}", tag.to_text());
             Ok(format!(
                 "{}{content}",
-                count::write(GROUP, content.len() / 4)
+                count::write(GROUP, content.len() / 4)?
             ))
         };
         let said = Primitive::new("E", blake3::hash(body(DUMMY)?.as_bytes()).as_bytes())?;

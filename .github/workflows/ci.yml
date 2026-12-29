@@ -39,7 +39,7 @@ jobs:
         run: python3 -I scripts/check-deny-ignores.py
 
       - name: Check the tree against deny.toml
-        run: cargo deny check
+        run: cargo deny --locked check
 
   # Apart from the tests, so a lint failure leaves their result in view.
   lint:

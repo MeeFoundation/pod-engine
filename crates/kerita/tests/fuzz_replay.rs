@@ -4,6 +4,7 @@
 
 mod support;
 
+use std::collections::BTreeMap;
 use std::fs;
 
 /// Every stored crash input is read again by its fuzz target's entry point and refused, without
@@ -12,7 +13,7 @@ use std::fs;
 #[test]
 fn stored_fuzz_inputs_replay_without_a_crash() {
     let manifest = support::manifest("fuzz").unwrap();
-    assert_ne!(manifest.len(), 0, "fuzz/MANIFEST lists no target");
+    assert_ne!(manifest, BTreeMap::new(), "fuzz/MANIFEST lists no target");
     for (target, count) in manifest {
         let run = kerita::fuzz::target(&target)
             .ok_or_else(|| format!("no target {target}"))

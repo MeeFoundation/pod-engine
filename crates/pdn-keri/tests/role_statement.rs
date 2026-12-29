@@ -131,7 +131,7 @@ fn a_statement_that_is_not_canonical_is_refused() {
     // The phone's entry with a P-256 record key, 13 quadlets where an ML-DSA-65 one takes 653.
     let shorter = format!(
         "{}{}{p256_entry}{}",
-        count::write("-J", 681),
+        count::write("-J", 681).unwrap(),
         &text[4..FRAME],
         &text[paper..]
     );
@@ -144,7 +144,7 @@ fn a_statement_that_is_not_canonical_is_refused() {
     // A key after another role's tag: the statement's last entry followed by a second key.
     let extra = format!(
         "{}{}{}",
-        count::write("-J", 1_973),
+        count::write("-J", 1_973).unwrap(),
         &text[4..],
         record("tablet").to_text()
     );

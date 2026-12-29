@@ -5,6 +5,9 @@
 //! [KERI]: https://trustoverip.github.io/kswg-keri-specification/
 //! [CESR]: https://trustoverip.github.io/kswg-cesr-specification/
 
+// The product build reaches no file, clock or randomness of std.
+#![cfg_attr(not(test), no_std)]
+
 extern crate alloc;
 
 pub mod annotate;

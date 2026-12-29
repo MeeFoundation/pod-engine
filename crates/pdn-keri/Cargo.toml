@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "The rules ADR-0017 sets on top of KERI: role statements, the rules over an identity's establishment events, and drafts that pass them"
 license = "MIT OR Apache-2.0"
+publish = false
 
 [dependencies]
 blake3 = { version = "1.8.3", default-features = false }

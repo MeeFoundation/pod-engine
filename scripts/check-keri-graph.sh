@@ -3,6 +3,8 @@
 # crates/pdn-keri/CLAUDE.md): no crate of the workspace under kerita but
 # kerita-cesr, none under pdn-keri but those 2, no async runtime, no network
 # or storage crate, and nothing that draws randomness or reads the clock.
+# kerita itself depends on Blake3 and kerita-cesr alone, so no type of a secret
+# key is in its reach: the algorithms are kerita-cesr's.
 # `-e normal` leaves the dev-dependencies out: the tests sign with keys they
 # generate.
 set -eu
@@ -30,4 +32,9 @@ leaf() {
   fi
 }
 leaf kerita kerita kerita-cesr
+direct="$(cargo tree -p kerita -e normal --depth 1 --prefix none --format '{p}' | awk 'NR > 1 { print $1 }' | sort | tr '\n' ' ')"
+if [ "$direct" != "blake3 kerita-cesr " ]; then
+  echo "the product build of kerita depends directly on $direct, where blake3 and kerita-cesr alone are allowed" >&2
+  exit 1
+fi
 leaf pdn-keri pdn-keri kerita kerita-cesr

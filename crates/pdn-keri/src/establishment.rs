@@ -1,6 +1,9 @@
 //! An establishment: an establishment event's message followed by its role statement, the unit
 //! a KEL of an identity is a stream of. Spec: `pdn-keri/role-statement`.
 
+use alloc::format;
+use alloc::string::String;
+
 use kerita::event::Limits;
 use kerita::message::Message;
 use kerita::primitive::Refusal;

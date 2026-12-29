@@ -1,7 +1,9 @@
 //! What a rotation changes, read from the rotation and the previous establishment event and
 //! from nothing its sender says (ADR-0017 DR-29). Spec: `pdn-keri/rotations`.
 
-use std::collections::BTreeSet;
+use alloc::borrow::ToOwned;
+use alloc::collections::BTreeSet;
+use alloc::vec::Vec;
 
 use kerita::event::{Event, Seal};
 use kerita::primitive::{Primitive, Refusal};

@@ -1,6 +1,10 @@
 //! Drafts of an identity's establishment events from its acts, built to pass the rules, and a
 //! witness's receipt attached in the form its list takes. Spec: `pdn-keri/rotations`.
 
+use alloc::borrow::ToOwned;
+use alloc::vec::Vec;
+use alloc::{format, vec};
+
 use kerita::event::{Draft, Event, Ilk, Seal};
 use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Primitive, Refusal};

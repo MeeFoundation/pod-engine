@@ -1,7 +1,10 @@
 //! The rules over an establishment event that read no receipt, each with a refusal of its own.
 //! Spec: `pdn-keri/validation`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use alloc::borrow::ToOwned;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use kerita::event::{Event, Seal};
 use kerita::primitive::{Primitive, Refusal};

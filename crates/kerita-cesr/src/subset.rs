@@ -1,5 +1,6 @@
-//! The CESR codes the crate reads; `oracle/corpus.py` lists the same codes, a count code in its
-//! big form beside its small one, and a code missing from either list fails the corpus tests.
+//! The CESR codes the crate reads; `crates/kerita/oracle/corpus.py` lists the same codes, a count
+//! code in its big form beside its small one, and a code missing from either list fails the corpus
+//! tests.
 
 /// Keys, the digest and the plain signatures of the subset, then the codes a native body is built
 /// from: numbers, tags and Base64 strings, the last carrying weighted thresholds.

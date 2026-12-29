@@ -7,9 +7,11 @@ values each run, and a corpus holding them would differ from every regeneration.
 """
 import hashlib
 import json
+import math
 import os
 import subprocess
 import sys
+from fractions import Fraction
 
 from keri.core import coring
 
@@ -121,7 +123,7 @@ def _sad_codes(sad):
 
 def _readable(event):
     """Whether the crate reads the event: KERI 2.00 native, a subset ilk, subset codes, and
-    thresholds without nested weight maps."""
+    thresholds the crate reads."""
     sad = event["sad"]
     return (event["kind"] == "CESR" and event["pvrsn"] == "2.0" and event["gvrsn"] == "2.0"
             and event["ilk"] in ILKS and _sad_codes(sad) <= corpus.MATTER
@@ -244,11 +246,14 @@ def _stream_vectors():
 
 
 def _threshold_ok(sith):
-    """A count, or one or more clauses of fractions; a nested weight map is not."""
+    """A count, or one or more clauses of fractions, the common denominator of each clause within
+    64 bits; a nested weight map is not."""
     if isinstance(sith, (str, int)):
         return True
     clauses = sith if sith and isinstance(sith[0], list) else [sith]
-    return all(isinstance(w, str) for clause in clauses for w in clause)
+    return all(all(isinstance(w, str) for w in clause)
+               and math.lcm(*(Fraction(w).denominator for w in clause)) < 2 ** 64
+               for clause in clauses)
 
 
 def _step_in_subset(step):

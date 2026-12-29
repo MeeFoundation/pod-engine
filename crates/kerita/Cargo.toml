@@ -4,9 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "A subset of KERI 2.00: events in native CESR, read, written and folded into key state"
 license = "Apache-2.0"
+publish = false
 
 [dependencies]
-base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 blake3 = { version = "1.8.3", default-features = false }
 kerita-cesr = { path = "../kerita-cesr" }
 

@@ -310,7 +310,7 @@ impl Event {
     fn write(&self) -> Result<(String, usize, Option<usize>), Refusal> {
         let fields = self.fields()?;
         let body: String = fields.iter().map(|(_, text)| text.as_str()).collect();
-        let header = count::write("-F", body.len() / 4);
+        let header = count::write("-F", body.len() / 4)?;
         let offset_of = |label: &str| {
             fields
                 .iter()
@@ -346,28 +346,28 @@ impl Event {
                 "kt",
                 threshold(self.key_threshold.as_ref())?.to_text().to_owned(),
             ));
-            fields.push(("k", list(&self.keys)));
+            fields.push(("k", list(&self.keys)?));
             fields.push((
                 "nt",
                 threshold(self.next_threshold.as_ref())?
                     .to_text()
                     .to_owned(),
             ));
-            fields.push(("n", list(&self.next_digests)));
+            fields.push(("n", list(&self.next_digests)?));
             let witness_threshold = number::primitive(self.witness_threshold.unwrap_or(0))?;
             fields.push(("bt", witness_threshold.to_text().to_owned()));
             if self.ilk.is_inception() {
-                fields.push(("b", list(&self.witnesses)));
+                fields.push(("b", list(&self.witnesses)?));
             } else {
-                fields.push(("br", list(&self.cuts)));
-                fields.push(("ba", list(&self.adds)));
+                fields.push(("br", list(&self.cuts)?));
+                fields.push(("ba", list(&self.adds)?));
             }
             let traits = self
                 .traits
                 .iter()
                 .map(|t| trait_tag(t))
                 .collect::<Result<Vec<_>, Refusal>>()?;
-            fields.push(("c", list(&traits)));
+            fields.push(("c", list(&traits)?));
         }
         if self.ilk != Ilk::Receipt {
             fields.push(("a", seals(&self.seals)?));
@@ -385,9 +385,12 @@ fn threshold(threshold: Option<&Threshold>) -> Result<Primitive, Refusal> {
         .primitive()
 }
 
-fn list(items: &[Primitive]) -> String {
+fn list(items: &[Primitive]) -> Result<String, Refusal> {
     let content: String = items.iter().map(Primitive::to_text).collect();
-    alloc::format!("{}{content}", count::write("-J", content.len() / 4))
+    Ok(alloc::format!(
+        "{}{content}",
+        count::write("-J", content.len() / 4)?
+    ))
 }
 
 fn trait_tag(name: &str) -> Result<Primitive, Refusal> {
@@ -419,12 +422,12 @@ fn seals(seals: &[Seal]) -> Result<String, Refusal> {
                 }
             }
         }
-        content.push_str(&count::write(code, group.len() / 4));
+        content.push_str(&count::write(code, group.len() / 4)?);
         content.push_str(&group);
     }
     Ok(alloc::format!(
         "{}{content}",
-        count::write("-J", content.len() / 4)
+        count::write("-J", content.len() / 4)?
     ))
 }
 

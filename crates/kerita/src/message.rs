@@ -197,9 +197,10 @@ impl Message {
         let mut groups = String::new();
         let mut group = |code: &str, content: String| {
             if !content.is_empty() {
-                groups.push_str(&count::write(code, content.len() / 4));
+                groups.push_str(&count::write(code, content.len() / 4)?);
                 groups.push_str(&content);
             }
+            Ok::<_, Refusal>(())
         };
         group(
             "-K",
@@ -207,21 +208,21 @@ impl Message {
                 .iter()
                 .map(IndexedSignature::to_text)
                 .collect(),
-        );
+        )?;
         group(
             "-L",
             self.witness_signatures
                 .iter()
                 .map(IndexedSignature::to_text)
                 .collect(),
-        );
+        )?;
         group(
             "-M",
             self.receipts
                 .iter()
                 .flat_map(|(r, s)| [r.to_text(), s.to_text()])
                 .collect(),
-        );
+        )?;
         if let Some(source) = &self.source {
             group(
                 "-S",
@@ -230,12 +231,12 @@ impl Message {
                     number::primitive(source.sn)?.to_text(),
                     source.said.to_text()
                 ),
-            );
+            )?;
         }
         let attachments = if groups.is_empty() {
             String::new()
         } else {
-            alloc::format!("{}{groups}", count::write("-C", groups.len() / 4))
+            alloc::format!("{}{groups}", count::write("-C", groups.len() / 4)?)
         };
         Ok(alloc::format!("{}{attachments}", self.event.text()))
     }

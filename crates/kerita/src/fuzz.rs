@@ -4,6 +4,7 @@
 use crate::event::{Event, Limits};
 use crate::message::Message;
 use crate::primitive::{IndexedSignature, Primitive};
+use kerita_cesr::count;
 
 const LIMITS: Limits = Limits {
     body: 4_096,
@@ -14,9 +15,18 @@ const LIMITS: Limits = Limits {
 /// keripy's one-key inception, which the attachments target puts before its input.
 const INCEPTION: &str = "-FAu0OKERICAACAAXicpENcf5ii15MsVCx7wxKi4muIodYJULhkOaEbvbz4cF3d4DG9XhvcVryHjoIGcj5nK4sAE3oslQHWi4fBJre3NGwTQMAAAMAAB-JALDG9XhvcVryHjoIGcj5nK4sAE3oslQHWi4fBJre3NGwTQMAAA-JAAMAAA-JAA-JAA-JAA";
 
+/// Every reader of kerita-cesr, over the whole input and over what it starts with.
 pub fn primitive(data: &[u8]) -> bool {
-    core::str::from_utf8(data)
-        .is_ok_and(|text| Primitive::read(text).is_ok() | IndexedSignature::read(text).is_ok())
+    let header =
+        count::genus_version(data).is_ok_and(|v| v.is_some()) | count::read_bytes(data).is_ok();
+    core::str::from_utf8(data).map_or(header, |text| {
+        header
+            | count::read(text).is_ok()
+            | Primitive::read_prefix(text).is_ok()
+            | IndexedSignature::read_prefix(text).is_ok()
+            | Primitive::read(text).is_ok()
+            | IndexedSignature::read(text).is_ok()
+    })
 }
 
 pub fn attachments(data: &[u8]) -> bool {

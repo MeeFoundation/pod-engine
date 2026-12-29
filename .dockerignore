@@ -11,12 +11,15 @@
 !crates
 
 # Excluded again at any depth, since the entry above carries them: build
-# artifacts, repository directories, environment files (a checkout may hold
+# artifacts, what the fuzzers leave beside their targets, repository directories, environment files (a checkout may hold
 # one at any level), editor droppings, and the agent instruction files each
 # crate carries — one of which is machine-local and private. Named rather
 # than excluded as markdown: a markdown file a crate pulls into its rustdoc
 # through `include_str!` is a build input, though no crate does so now.
 **/target
+**/fuzz/corpus
+**/fuzz/artifacts
+**/fuzz/coverage
 **/.git
 **/.env
 **/.env.*

@@ -1,8 +1,10 @@
 //! An identity's state after its latest accepted establishment event, and the 2 questions an
 //! establishment that follows it is asked. Spec: `pdn-keri/validation`.
 
-use std::borrow::Borrow;
-use std::collections::BTreeSet;
+use alloc::borrow::Borrow;
+use alloc::collections::BTreeSet;
+use alloc::vec;
+use alloc::vec::Vec;
 
 use kerita::event::Event;
 use kerita::message::Message;

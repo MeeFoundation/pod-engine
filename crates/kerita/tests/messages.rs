@@ -127,7 +127,7 @@ fn bytes_past_a_message_are_not_read() {
 #[test]
 fn streams_read_as_keripy_reads_them() {
     let vectors = support::vectors("keripy", "stream.jsonl").unwrap();
-    assert_ne!(vectors.len(), 0, "no stream in the corpus");
+    assert_ne!(vectors, Vec::<Value>::new(), "no stream in the corpus");
     for vector in vectors {
         let id = vector["id"].as_str().unwrap();
         let mut rest = vector["input"]["stream"].as_str().unwrap().as_bytes();

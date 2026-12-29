@@ -370,6 +370,39 @@ fn delegation() -> Result<Case, Refusal> {
     })
 }
 
+/// A delegated rotation waits until an event of its delegator approves it by a key event seal, and
+/// the same message is accepted after that event. The seal that approved the AID's inception
+/// approves no rotation of it.
+fn delegated_rotation() -> Result<Case, Refusal> {
+    let delegator = keys("rotating-delegator", 2)?;
+    // `device` incepts an AID on the first 2 of the keys its name gives.
+    let delegate = keys("rotating-delegate", 3)?;
+    let icp = incepted(at(&delegator, 0)?, at(&delegator, 1)?, |d| d)?;
+    let (dip, _) = device("rotating-delegate", icp.prefix())?;
+    let first = anchoring(&icp, vec![seal(&dip)])?;
+    let drt = rotated(
+        Ilk::DelegatedRotation,
+        &dip,
+        at(&delegate, 1)?,
+        at(&delegate, 2)?,
+        |d| d,
+    )?;
+    let second = anchoring(&first, vec![seal(&drt)])?;
+    let rotation = signed(&drt, &[(at(&delegate, 1)?, 0, Some(0))])?.sourced(source(&second));
+    Ok(Case {
+        name: "delegated-rotation",
+        why: None,
+        steps: built(vec![
+            signed(&icp, &[(at(&delegator, 0)?, 0, Some(0))])?,
+            signed(&first, &[(at(&delegator, 0)?, 0, None)])?,
+            signed(&dip, &[(at(&delegate, 0)?, 0, Some(0))])?.sourced(source(&first)),
+            rotation.clone(),
+            signed(&second, &[(at(&delegator, 0)?, 0, None)])?,
+            rotation,
+        ]),
+    })
+}
+
 /// A delegated inception without a seal source couple, given once the rotation approving it is
 /// accepted: the crate finds the approval among its delegator's events and accepts it, keripy
 /// holds it back until its escrow pass.
@@ -439,6 +472,20 @@ fn rotated(
     )
 }
 
+/// The interaction event after `prior` in its KEL, anchoring `seals`.
+fn anchoring(prior: &Event, seals: Vec<Seal>) -> Result<Event, Refusal> {
+    Event::build(
+        Ilk::Interaction,
+        Draft {
+            prefix: Some(prior.prefix().clone()),
+            sn: prior.sn() + 1,
+            prior: Some(prior.said().clone()),
+            seals,
+            ..Draft::default()
+        },
+    )
+}
+
 /// `text` with `from`, found at `at`, replaced by `to`.
 fn spliced(text: &str, at: usize, from: &str, to: &str) -> String {
     let (head, tail) = text.split_at_checked(at).unwrap_or((text, ""));
@@ -454,7 +501,7 @@ fn forged(
 ) -> Result<Step, Refusal> {
     let (_, header) = count::read(twin.text())?;
     let body = edit(twin.text().get(header..).unwrap_or_default());
-    let text = format!("{}{body}", count::write("-F", body.len() / 4));
+    let text = format!("{}{body}", count::write("-F", body.len() / 4)?);
     let said = twin.said().to_text();
     let at = text
         .find(said)
@@ -841,19 +888,9 @@ pub fn delegated_interaction() -> Result<(Event, Message, Message), Refusal> {
     let keys = keys("interacting", 2)?;
     let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| d)?;
     let (dip, key) = device("interacting-delegate", icp.prefix())?;
-    let following = |of: &Event, seals: Vec<Seal>| {
-        let draft = Draft {
-            prefix: Some(of.prefix().clone()),
-            sn: 1,
-            prior: Some(of.said().clone()),
-            seals,
-            ..Draft::default()
-        };
-        Event::build(Ilk::Interaction, draft)
-    };
-    let ixn = following(&dip, vec![anchored(1)?])?;
+    let ixn = anchoring(&dip, vec![anchored(1)?])?;
     Ok((
-        following(&icp, vec![seal(&dip)])?,
+        anchoring(&icp, vec![seal(&dip)])?,
         signed(&dip, &[(&key, 0, Some(0))])?,
         signed(&ixn, &[(&key, 0, Some(0))])?,
     ))
@@ -871,10 +908,10 @@ fn held<'a>(event: &Event, text: &'a str) -> Result<&'a str, Refusal> {
 }
 
 /// The anchor list of one key event seal, as the crate writes it with sequence number 0.
-fn event_seal_list(prefix: &str, said: &str) -> String {
+fn event_seal_list(prefix: &str, said: &str) -> Result<String, Refusal> {
     let seal = format!("{prefix}MAAA{said}");
-    let group = format!("{}{seal}", count::write("-T", seal.len() / 4));
-    format!("{}{group}", count::write("-J", group.len() / 4))
+    let group = format!("{}{seal}", count::write("-T", seal.len() / 4)?);
+    Ok(format!("{}{group}", count::write("-J", group.len() / 4)?))
 }
 
 /// `message`'s text with `from` replaced by `to` in its attachments alone.
@@ -949,7 +986,8 @@ fn field_kinds() -> Result<Case, Refusal> {
     let by_second = [(at(&keys, 1)?, 0, Some(0))];
     let sealed = held(&digest_seal, data.to_text())?;
     let seal_said = held(&event_seal, data.to_text())?;
-    let seal_list = event_seal_list(aid.to_text(), data.to_text());
+    let seal_list = event_seal_list(aid.to_text(), data.to_text())?;
+    let of_a_number = event_seal_list("MAAF", data.to_text())?;
     let seal_list = held(&event_seal, &seal_list)?;
     let prior = held(&rot, icp.said().to_text())?;
     Ok(Case {
@@ -969,7 +1007,7 @@ fn field_kinds() -> Result<Case, Refusal> {
             )?,
             forged(
                 &event_seal,
-                |body| body.replacen(seal_list, &event_seal_list("MAAF", data.to_text()), 1),
+                |body| body.replacen(seal_list, &of_a_number, 1),
                 &by_first,
             )?,
             Step::Built(Box::new(signed(&event_seal, &by_first)?)),
@@ -1519,5 +1557,6 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
         inception_past_zero()?,
         post_quantum()?,
         post_quantum_witnesses()?,
+        delegated_rotation()?,
     ])
 }

@@ -18,12 +18,15 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY constraints.txt /opt/oracle/constraints.txt
+# P7D: the quarantine every version Cargo.lock takes waits out
+# (code-practices/dependency-updates.md), which matters where the pin moves and
+# the constraints are resolved anew.
 RUN git init -q /opt/keripy \
     && git -C /opt/keripy remote add origin https://github.com/WebOfTrust/keripy \
     && git -C /opt/keripy fetch -q --depth 1 origin "$KERIPY_PIN" \
     && git -C /opt/keripy checkout -q FETCH_HEAD \
     && test "$(git -C /opt/keripy rev-parse HEAD)" = "$KERIPY_PIN" \
-    && pip install --no-cache-dir -q -c /opt/oracle/constraints.txt "/opt/keripy[test]"
+    && pip install --no-cache-dir -q --uploaded-prior-to P7D -c /opt/oracle/constraints.txt "/opt/keripy[test]"
 
 ENV KERIPY_PIN=${KERIPY_PIN}
 COPY *.py /opt/oracle/

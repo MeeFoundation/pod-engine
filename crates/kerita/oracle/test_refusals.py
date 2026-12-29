@@ -1,5 +1,5 @@
-"""Inputs the crate refuses, built with keripy: broken events, and events or KELs outside the
-subset. What keripy answers is what the harvest records; what the crate answers follows from
+"""Inputs at the edge of what the crate reads, built with keripy: broken events, events or KELs
+outside the subset, and beside some of them the nearest the crate reads. What keripy answers is what the harvest records; what the crate answers follows from
 the vector's expectation (corpus.py).
 """
 import contextlib
@@ -42,17 +42,29 @@ def test_group_above_limit():
     parse(ICP.raw.replace(keys.qb64b, b"-J__", 1))
 
 
-def _incept(**kwa):
-    signers = [kels.p256(f"outside-{n}") for n in range(4)]
-    serder = eventing.incept(keys=[kels.key(s) for s in signers[:3]], ndigs=[kels.dig(signers[3])],
+def _incept(count=3, **kwa):
+    *signers, following = [kels.p256(f"outside-{n}") for n in range(count + 1)]
+    serder = eventing.incept(keys=[kels.key(s) for s in signers], ndigs=[kels.dig(following)],
                              code=MtrDex.Blake3_256, **kels.V2, **kwa)
-    return kels.Event(serder, [s.sign(serder.raw, index=i) for i, s in enumerate(signers[:3])])
+    return kels.Event(serder, [s.sign(serder.raw, index=i) for i, s in enumerate(signers)])
 
 
 def test_nested_weight_map():
     """An inception whose current threshold is a nested weight map."""
     with kels.validator("nested") as kevery:
         kels.give(kevery, _incept(isith=[{"1/2": ["1/2", "1/2"]}, "1/2"]))
+
+
+def test_weights_past_precision():
+    """Inceptions whose weights keripy adds up exactly and the crate in 64 bits: one clause whose
+    common denominator is past them, one weight whose denominator is; beside them the first
+    clause's weights in 2 clauses, each denominator within them, which the crate reads."""
+    first, second = f"1/{2 ** 32 + 15}", f"1/{2 ** 32 + 61}"
+    for label, sith in (("clause", ["1", first, second]), ("term", ["1", f"1/{2 ** 64}", "0"]),
+                        ("apart", [["1", first], ["1", second]])):
+        with kels.validator(f"precision-{label}") as kevery:
+            kels.give(kevery, _incept(count=4 if label == "apart" else 3, isith=sith))
+            assert kevery.kevers
 
 
 def test_dnd_trait():
@@ -269,3 +281,14 @@ def test_weight_not_reduced():
                           code=MtrDex.Blake3_256, **kels.V2)
     parse(_recoded(icp, icp.pre + "MAAA", coring.Bexter(bext="1s2c1s2").qb64,
                    coring.Bexter(bext="2s4c1s2").qb64).encode())
+
+
+def test_threshold_under_a_big_code():
+    """Inceptions whose current threshold takes a big Base64 string code, one for each lead, over
+    the one key that keeps the vector short: a validator refuses more weights than keys."""
+    icp, _ = _one_key()
+    long = ["40000000000001/1000000000000037"] * 512
+    for code, rest in (("7AAA", []), ("8AAA", ["1/1000"]), ("9AAA", ["1"])):
+        serder = serdering.SerderKERI(sad={**icp.sad, "kt": [*long, *rest]}, makify=True)
+        assert f"{serder.pre}MAAA{code}".encode() in serder.raw
+        parse(serder.raw)

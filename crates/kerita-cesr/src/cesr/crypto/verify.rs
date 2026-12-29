@@ -176,6 +176,7 @@ mod tests {
 
     const SEED: [u8; 32] = [7; 32];
 
+    /// An Ed25519 signature verifies over the bytes it signed, and over no others.
     #[test]
     fn ed25519_signature_verifies_and_a_changed_byte_does_not() {
         use ed25519_dalek::Signer as _;
@@ -186,6 +187,8 @@ mod tests {
         assert!(verify_ed25519(&public, b"hellp", &sig.to_bytes()).is_err());
     }
 
+    /// An ML-DSA-65 signature verifies over the bytes it signed, and over no others. Refused as
+    /// well: a changed signature, and a signature or a key a byte short.
     #[test]
     fn mldsa65_signature_verifies_and_a_changed_byte_does_not() {
         let key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&SEED.into());
@@ -204,6 +207,8 @@ mod tests {
         assert!(verify_mldsa65(&public[1..], b"hello", &sig).is_err());
     }
 
+    /// A P-256 signature verifies with either of its S values over the bytes it signed, and over
+    /// no others.
     #[test]
     fn p256_signature_verifies_in_both_s_forms() {
         use p256::ecdsa::signature::Signer as _;
