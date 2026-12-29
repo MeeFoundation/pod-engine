@@ -53,6 +53,7 @@ pub fn primitive(n: u128) -> Result<Primitive, Refusal> {
 mod tests {
     use super::*;
 
+    /// A number up to 65,535 is written under the shortest code, as keripy writes it.
     #[test]
     fn small_numbers_take_the_short_code() {
         assert_eq!(primitive(0).unwrap().to_text(), "MAAA");
@@ -60,6 +61,7 @@ mod tests {
         assert_eq!(value(&Primitive::read("MAAC").unwrap()), Ok(2));
     }
 
+    /// A number is read back from the primitive written for it, up to the largest of 128 bits.
     #[test]
     fn a_number_round_trips_at_each_width() {
         for n in [0, 65_535, 65_536, u128::from(u64::MAX), u128::MAX] {

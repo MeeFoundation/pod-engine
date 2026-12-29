@@ -5,6 +5,7 @@ the test asserts, so every primitive, indexed signature, counter and event
 recorded during a passing test is one of that test's cases, values included.
 A record made during a failing test is dropped, and the test is named.
 """
+import contextlib
 import dataclasses
 import functools
 
@@ -34,6 +35,15 @@ class Harvest:
     def record(self, kind, entry):
         if self.current is not None:
             self.pending.append((kind, entry))
+
+    @contextlib.contextmanager
+    def unrecorded(self):
+        """What keripy builds inside is the harvest's own, not the test's."""
+        current, self.current = self.current, None
+        try:
+            yield
+        finally:
+            self.current = current
 
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_call(self, item):
@@ -174,20 +184,19 @@ def _step(harvest, validator, serder, sigers, cigars, kwargs):
         "delegation": ({"s": delsner.numh, "d": delsger.qb64}
                        if delsner is not None and delsger is not None else None),
     }
-    step["message"] = _message(serder, sigers, kwargs.get("wigers"), cigars, delsner, delsger)
+    with harvest.unrecorded():
+        step["message"] = _message(serder, sigers, kwargs.get("wigers"), cigars, delsner, delsger)
     return step
 
 
 def _parses(harvest, serder):
-    """Whether keripy's parser reads the event, its checks on; what that builds is not recorded."""
-    current, harvest.current = harvest.current, None
-    try:
-        serdering.SerderKERI(raw=bytes(serder.raw))
-        return True
-    except Exception:
-        return False
-    finally:
-        harvest.current = current
+    """Whether keripy's parser reads the event, its checks on."""
+    with harvest.unrecorded():
+        try:
+            serdering.SerderKERI(raw=bytes(serder.raw))
+            return True
+        except Exception:
+            return False
 
 
 def _answered(harvest, step, serder, act, state):

@@ -1,0 +1,42 @@
+name: Retry iOS build
+
+# GitHub fails to acquire a macOS runner now and then, and the iOS build a
+# merge requires then shows as cancelled in a failed CI run; this re-runs it
+# (scripts/rerun-ios-build.sh). GitHub runs a workflow_run workflow from the
+# default branch, so a change here takes effect once merged.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  rerun:
+    name: Re-run the iOS build
+    # A re-run this job made is awaited by the job itself.
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.triggering_actor.login != 'github-actions[bot]'
+    runs-on: ubuntu-26.04
+    # Two re-runs of at most 40 minutes each.
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # The default branch, never the run's code.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The run's fields arrive through the environment: a branch name is the
+      # pull request author's text and must not become part of the script.
+      - name: Re-run the iOS build while GitHub finds no runner for it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          EVENT: ${{ github.event.workflow_run.event }}
+        run: sh scripts/rerun-ios-build.sh "$RUN_ID" "$HEAD_BRANCH" "$EVENT"

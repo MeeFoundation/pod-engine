@@ -27,6 +27,10 @@ pub enum VerKeyCode {
     ECDSA256r1,
     /// secp256r1 / P-256 (ECDSA) non-transferable compressed public key.
     ECDSA256r1N,
+    /// ML-DSA-65 transferable public key.
+    MLDSA65,
+    /// ML-DSA-65 non-transferable public key.
+    MLDSA65N,
 }
 
 impl VerKeyCode {
@@ -35,7 +39,7 @@ impl VerKeyCode {
     pub const fn is_transferable(&self) -> bool {
         matches!(
             self,
-            Self::Ed25519 | Self::ECDSA256k1 | Self::Ed448 | Self::ECDSA256r1
+            Self::Ed25519 | Self::ECDSA256k1 | Self::Ed448 | Self::ECDSA256r1 | Self::MLDSA65
         )
     }
 
@@ -59,6 +63,8 @@ impl CesrCode for VerKeyCode {
             Self::Ed448N => MatterCode::Ed448N,
             Self::ECDSA256r1 => MatterCode::ECDSA256r1,
             Self::ECDSA256r1N => MatterCode::ECDSA256r1N,
+            Self::MLDSA65 => MatterCode::MLDSA65,
+            Self::MLDSA65N => MatterCode::MLDSA65N,
         }
     }
 
@@ -72,6 +78,8 @@ impl CesrCode for VerKeyCode {
             Self::Ed448N => "1AAC",
             Self::ECDSA256r1 => "1AAJ",
             Self::ECDSA256r1N => "1AAI",
+            Self::MLDSA65 => "2AAE",
+            Self::MLDSA65N => "2AAD",
         }
     }
 }
@@ -89,6 +97,8 @@ impl TryFrom<MatterCode> for VerKeyCode {
             MatterCode::Ed448N => Ok(Self::Ed448N),
             MatterCode::ECDSA256r1 => Ok(Self::ECDSA256r1),
             MatterCode::ECDSA256r1N => Ok(Self::ECDSA256r1N),
+            MatterCode::MLDSA65 => Ok(Self::MLDSA65),
+            MatterCode::MLDSA65N => Ok(Self::MLDSA65N),
             _ => Err(ValidationError::UnknownMatterCode(code.to_string())),
         }
     }
@@ -116,6 +126,8 @@ mod tests {
             (VerKeyCode::Ed448N, MatterCode::Ed448N),
             (VerKeyCode::ECDSA256r1, MatterCode::ECDSA256r1),
             (VerKeyCode::ECDSA256r1N, MatterCode::ECDSA256r1N),
+            (VerKeyCode::MLDSA65, MatterCode::MLDSA65),
+            (VerKeyCode::MLDSA65N, MatterCode::MLDSA65N),
         ];
         for (vk, mc) in codes {
             assert_eq!(vk.to_matter_code(), mc);

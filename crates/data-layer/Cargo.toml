@@ -38,6 +38,9 @@ rand = "0.10"
 # "the directory is held by another running node" apart from corruption
 # when a spawn's store open fails (`DirectoryHeld`).
 redb = "4.1"
+# The key exchange group the endpoint is held to; the version iroh's crypto
+# provider is typed by.
+rustls = { version = "0.23", default-features = false }
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "rt", "sync", "time"] }
 # The blob protocol's stream tasks, tracked so a stop waits for them before

@@ -145,12 +145,38 @@ pub(crate) fn verify_secp256r1(key: &[u8], data: &[u8], sig: &[u8]) -> Result<()
         .map_err(|_| SignatureError::Invalid)
 }
 
+/// Pure ML-DSA-65 (FIPS 204) under an empty context, as keripy verifies it.
+pub(crate) fn verify_mldsa65(key: &[u8], data: &[u8], sig: &[u8]) -> Result<(), SignatureError> {
+    use ml_dsa::{EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
+
+    let encoded = EncodedVerifyingKey::<MlDsa65>::try_from(key).map_err(|_| {
+        SignatureError::VerificationFailed(format!(
+            "invalid ML-DSA-65 public key length: {}",
+            key.len()
+        ))
+    })?;
+    if sig.len() != 3309 {
+        return Err(SignatureError::InvalidSignatureLength {
+            expected: 3309,
+            actual: sig.len(),
+        });
+    }
+    let signature = Signature::<MlDsa65>::try_from(sig)
+        .map_err(|e| SignatureError::VerificationFailed(e.to_string()))?;
+    if VerifyingKey::<MlDsa65>::decode(&encoded).verify_with_context(data, &[], &signature) {
+        Ok(())
+    } else {
+        Err(SignatureError::Invalid)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const SEED: [u8; 32] = [7; 32];
 
+    /// An Ed25519 signature verifies over the bytes it signed, and over no others.
     #[test]
     fn ed25519_signature_verifies_and_a_changed_byte_does_not() {
         use ed25519_dalek::Signer as _;
@@ -161,6 +187,28 @@ mod tests {
         assert!(verify_ed25519(&public, b"hellp", &sig.to_bytes()).is_err());
     }
 
+    /// An ML-DSA-65 signature verifies over the bytes it signed, and over no others. Refused as
+    /// well: a changed signature, and a signature or a key a byte short.
+    #[test]
+    fn mldsa65_signature_verifies_and_a_changed_byte_does_not() {
+        let key = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&SEED.into());
+        let sig = key
+            .expanded_key()
+            .sign_deterministic(b"hello", &[])
+            .unwrap()
+            .encode();
+        let public = key.expanded_key().verifying_key().encode();
+        assert!(verify_mldsa65(&public, b"hello", &sig).is_ok());
+        assert!(verify_mldsa65(&public, b"hellp", &sig).is_err());
+        let mut changed = sig;
+        changed[0] ^= 1;
+        assert!(verify_mldsa65(&public, b"hello", &changed).is_err());
+        assert!(verify_mldsa65(&public, b"hello", &sig[1..]).is_err());
+        assert!(verify_mldsa65(&public[1..], b"hello", &sig).is_err());
+    }
+
+    /// A P-256 signature verifies with either of its S values over the bytes it signed, and over
+    /// no others.
     #[test]
     fn p256_signature_verifies_in_both_s_forms() {
         use p256::ecdsa::signature::Signer as _;

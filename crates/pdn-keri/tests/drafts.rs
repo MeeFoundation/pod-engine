@@ -6,14 +6,16 @@
 
 mod support;
 
+use kerita::event::Seal;
 use kerita::primitive::{Primitive, Refusal};
 use kerita::threshold::{Threshold, Weight};
 use pdn_keri::Rule;
 use pdn_keri::changes::Changes;
-use pdn_keri::draft::{self, Act, Drafted, Inception, Refused, Signer};
+use pdn_keri::draft::{self, Act, Drafted, Inception, KeyCommitment, Refused, Signer};
 use pdn_keri::roles::{Device, Recovery, Role, RoleStatement};
 use support::{
-    Alice, Kel, Signs, Witness, changed, key, prefixes, receipted, record, signed, signer,
+    Alice, EdKey, Kel, P256Key, Signs, Witness, changed, key, prefixes, receipted, record, signed,
+    signer,
 };
 
 const HALF: (u64, u64) = (1, 2);
@@ -33,13 +35,18 @@ fn fractions(threshold: Option<&Threshold>) -> Vec<(u64, u64)> {
 
 fn link(name: &str) -> Act {
     Act::Link {
-        next: key(name, 1).digest(),
+        next: key(name, 1).commitment(),
         record_key: record(name),
     }
 }
 
 fn device(kel: &Kel, name: &str) -> Device {
     Device::new(kel.state().key_state().prefix(), record(name)).unwrap()
+}
+
+/// The device `name` as the act [`link`] adds it: with the digest of its first next key.
+fn linked(kel: &Kel, name: &str) -> (Device, Primitive) {
+    (device(kel, name), key(name, 1).digest())
 }
 
 /// `drafted`, signed by the keys at the slots given and receipted by `witnesses`, accepted
@@ -60,7 +67,7 @@ fn accept(kel: &mut Kel, drafted: &Drafted, signers: &[(&dyn Signs, u32)], witne
 
 /// A drafted inception, once its device signs it, passes the rules before receipts: one
 /// current key at weight 1, the trait, the device and the paper committed at 1 each. Not
-/// drafted: an inception with 2 witnesses.
+/// drafted: an inception with 2 witnesses, and one with 4.
 #[test]
 fn a_drafted_inception_passes_the_rules_before_receipts() {
     let alice = Alice::new();
@@ -74,15 +81,21 @@ fn a_drafted_inception_passes_the_rules_before_receipts() {
     let state = Kel::new()
         .ask_unreceipted(&drafted.establishment(message))
         .unwrap();
-    assert_eq!(state.key_state().sn(), 0);
+    assert_eq!(state.sn(), 0);
 
-    let two = draft::incept(&Inception {
-        key: key("phone", 0).public(),
-        next: key("phone", 1).digest(),
-        record_key: record("phone"),
-        recovery: Vec::new(),
-        witnesses: prefixes(&alice.tellipod[..2]),
-    });
+    let under = |witnesses: Vec<Primitive>| {
+        draft::incept(&Inception {
+            key: key("phone", 0).public(),
+            next: key("phone", 1).commitment(),
+            record_key: record("phone"),
+            recovery: Vec::new(),
+            witnesses,
+        })
+    };
+    let mut witnesses = prefixes(&alice.tellipod);
+    witnesses.push(alice.company[0].prefix());
+    assert_eq!(under(witnesses), Err(Refused::Rule(Rule::EvenWitnesses)));
+    let two = under(prefixes(&alice.tellipod[..2]));
     assert_eq!(two, Err(Refused::Rule(Rule::Witnesses)));
 }
 
@@ -103,7 +116,7 @@ fn a_sole_device_links_a_second_device_alone() {
     let wrong_key = Signer {
         slot: 0,
         key: key("laptop", 1).public(),
-        next: Some(key("laptop", 2).digest()),
+        next: Some(key("laptop", 2).commitment()),
     };
     assert!(matches!(
         draft::rotate(alice.incepted().state(), &[wrong_key], &[link("laptop")]),
@@ -223,11 +236,11 @@ fn a_change_of_operator_is_one_rotation() {
         &[signer(0, "phone", 2), signer(2, "laptop", 1)],
         &[
             Act::SetCoSigner {
-                next: key("tellipod-co-signer", 3).digest(),
+                next: key("tellipod-co-signer", 3).commitment(),
             },
             Act::AddRecovery {
                 kind: Recovery::Service,
-                next: key("tellipod-service", 3).digest(),
+                next: key("tellipod-service", 3).commitment(),
             },
         ],
     )
@@ -253,16 +266,16 @@ fn a_change_of_operator_is_one_rotation() {
                 adds: prefixes(a),
             },
             Act::SetCoSigner {
-                next: key("company-co-signer", 4).digest(),
+                next: key("company-co-signer", 4).commitment(),
             },
             Act::ReplaceRecovery {
                 old: key("tellipod-service", 3).digest(),
-                next: key("company-service", 4).digest(),
+                next: key("company-service", 4).commitment(),
             },
         ],
     )
     .unwrap();
-    let changes = Changes::read(kel.state(), &moved.event, &moved.roles).unwrap();
+    let changes = Changes::read(kel.state(), &moved.event, &moved.roles, None).unwrap();
     assert_eq!(changes.witnesses_removed, prefixes(t));
     assert_eq!(changes.witnesses_added, prefixes(a));
     assert_eq!(
@@ -292,8 +305,10 @@ fn a_change_of_operator_is_one_rotation() {
     assert_eq!(kel.witnesses(), prefixes(a));
 }
 
-/// Not drafted: a rotation whose one signer's commitment carries 1/2, and the linking of a
-/// 33rd device, refused under the rule on 32 devices where the 32nd is drafted.
+/// Not drafted: a rotation whose one signer's commitment carries 1/2; one digest given to a
+/// signer and to the device it links, or to the external co-signer and to the recovery service;
+/// and the linking of a 33rd device, refused under the rule on 32 devices where the 32nd is
+/// drafted.
 #[test]
 fn a_draft_the_rules_refuse_is_not_drafted() {
     let alice = Alice::new();
@@ -304,6 +319,27 @@ fn a_draft_the_rules_refuse_is_not_drafted() {
     ));
 
     let pair = [signer(0, "phone", 2), signer(2, "laptop", 1)];
+    let shared = key("shared", 0).commitment();
+    let two_roles = [
+        Act::SetCoSigner {
+            next: shared.clone(),
+        },
+        Act::AddRecovery {
+            kind: Recovery::Service,
+            next: shared,
+        },
+    ];
+    let two_devices = [Act::Link {
+        next: key("phone", 3).commitment(),
+        record_key: record("tablet"),
+    }];
+    for acts in [&two_roles[..], &two_devices[..]] {
+        assert_eq!(
+            draft::rotate(kel.state(), &pair, acts),
+            Err(Refused::Rule(Rule::NextKeyTwice))
+        );
+    }
+
     let many: Vec<Act> = (0..30).map(|n| link(&format!("extra-{n}"))).collect();
     let full = draft::rotate(kel.state(), &pair, &many).unwrap();
     assert_eq!(full.roles.record_keys().count(), 32);
@@ -323,10 +359,10 @@ fn a_draft_the_rules_refuse_is_not_drafted() {
     );
 }
 
-/// A draft that `kerita` would refuse for its witnesses or its next keys is not drafted: a
-/// change of witnesses that adds the one it cuts, cuts one the previous event does not list,
-/// adds one it lists or names one twice, an inception that lists a witness twice, and a next key
-/// given where its digest stands. Drafted beside them: the change that replaces 1 of 3.
+/// A draft that `kerita` would refuse for its witnesses is not drafted: a change of witnesses
+/// that adds the one it cuts, cuts one the previous event does not list, adds one it lists or
+/// names one twice, and an inception that lists a witness twice. Drafted beside them: the change
+/// that replaces 1 of 3.
 #[test]
 fn a_draft_kerita_would_refuse_is_not_drafted() {
     let alice = Alice::new();
@@ -347,35 +383,58 @@ fn a_draft_kerita_would_refuse_is_not_drafted() {
     assert!(input(moved(&[], &t[..1])));
     assert!(input(moved(&[], &[a[0].clone(), a[0].clone()])));
 
-    let inception = |witnesses: Vec<Primitive>, next: Primitive| {
-        draft::incept(&Inception {
-            key: key("phone", 0).public(),
-            next,
-            record_key: record("phone"),
-            recovery: vec![(Recovery::Paper, key("paper", 0).digest())],
-            witnesses,
-        })
-    };
-    let twice = vec![t[0].clone(), t[0].clone(), t[1].clone()];
-    assert!(input(inception(twice, key("phone", 1).digest())));
-    assert!(input(inception(t, key("phone", 1).public())));
-    let link = Act::Link {
-        next: key("tablet", 1).public(),
-        record_key: record("tablet"),
-    };
-    assert!(input(draft::rotate(kel.state(), &pair, &[link])));
+    let twice = draft::incept(&Inception {
+        key: key("phone", 0).public(),
+        next: key("phone", 1).commitment(),
+        record_key: record("phone"),
+        recovery: vec![(Recovery::Paper, key("paper", 0).commitment())],
+        witnesses: vec![t[0].clone(), t[0].clone(), t[1].clone()],
+    });
+    assert!(input(twice));
 }
 
-/// The changes of a rotation that links a tablet list that device as linked and nothing else;
-/// with the witnesses replaced beside it, each witness removed and added is listed too.
+/// An ML-DSA-65 key is committed as a next key, by the digest an event holds, and the digest
+/// another device sent of it makes the same commitment. Refused, before there is an event to
+/// draft: a P-256 key, an Ed25519 key and an ML-DSA-65 key under the non-transferable code; and
+/// a key sent where its digest stands, an Ed25519 key too, whose text is as long as a digest's.
+#[test]
+fn a_next_key_is_committed_as_an_mldsa65_key_alone() {
+    let laptop = key("laptop", 1);
+    let own = KeyCommitment::new(&laptop.public()).unwrap();
+    assert_eq!(own.digest(), &laptop.digest());
+    assert_eq!(KeyCommitment::received(laptop.digest()), Ok(own));
+
+    for other in [
+        P256Key::new("laptop-1").public(),
+        EdKey::new("laptop-1").public(),
+        Witness::new("laptop-1").prefix(),
+    ] {
+        assert!(
+            matches!(KeyCommitment::new(&other), Err(Refusal::Invalid(_))),
+            "{}",
+            other.code()
+        );
+    }
+    for sent in [laptop.public(), EdKey::new("laptop-1").public()] {
+        let code = sent.code().to_owned();
+        assert!(
+            matches!(KeyCommitment::received(sent), Err(Refusal::Invalid(_))),
+            "{code}"
+        );
+    }
+}
+
+/// The changes of a rotation that links a tablet list that device as linked, with the digest of
+/// its next key, and nothing else; with the witnesses replaced beside it, each witness removed
+/// and added is listed too. Another key's digest in the tablet's entry shows as that digest.
 #[test]
 fn a_second_change_beside_the_one_named_is_read() {
     let alice = Alice::new();
     let kel = alice.with_laptop();
     let linking = Alice::rotation_2(&kel);
-    let changes = Changes::read(kel.state(), &linking.event, &linking.roles).unwrap();
+    let changes = Changes::read(kel.state(), &linking.event, &linking.roles, None).unwrap();
     let unchanged = Changes {
-        linked: vec![device(&kel, "tablet")],
+        linked: vec![linked(&kel, "tablet")],
         revoked: Vec::new(),
         recommitted: Vec::new(),
         witnesses_added: Vec::new(),
@@ -392,6 +451,15 @@ fn a_second_change_beside_the_one_named_is_read() {
     assert_eq!(changes, unchanged);
     assert!(changes.recommits_recovery());
 
+    let moved = changed(&linking.event, |draft| {
+        draft.next_digests[3] = key("mallory", 0).digest();
+    });
+    let changes = Changes::read(kel.state(), &moved, &linking.roles, None).unwrap();
+    assert_eq!(
+        changes.linked,
+        [(device(&kel, "tablet"), key("mallory", 0).digest())]
+    );
+
     let (t, a) = (prefixes(&alice.tellipod), prefixes(&alice.company));
     let both = draft::rotate(
         kel.state(),
@@ -405,7 +473,7 @@ fn a_second_change_beside_the_one_named_is_read() {
         ],
     )
     .unwrap();
-    let changes = Changes::read(kel.state(), &both.event, &both.roles).unwrap();
+    let changes = Changes::read(kel.state(), &both.event, &both.roles, None).unwrap();
     assert_eq!(
         changes,
         Changes {
@@ -429,8 +497,8 @@ fn a_dropped_recovery_key_is_read() {
         &[link("watch"), Act::DropRecovery { old: paper.clone() }],
     )
     .unwrap();
-    let changes = Changes::read(kel.state(), &drafted.event, &drafted.roles).unwrap();
-    assert_eq!(changes.linked, [device(&kel, "watch")]);
+    let changes = Changes::read(kel.state(), &drafted.event, &drafted.roles, None).unwrap();
+    assert_eq!(changes.linked, [linked(&kel, "watch")]);
     assert_eq!(changes.recovery_left, [(Recovery::Paper, paper)]);
     assert_eq!(changes.recovery_came, []);
     assert!(!changes.recommits_recovery());
@@ -443,7 +511,7 @@ fn a_dropped_recovery_key_is_read() {
         }],
     )
     .unwrap();
-    let changes = Changes::read(kel.state(), &revoking.event, &revoking.roles).unwrap();
+    let changes = Changes::read(kel.state(), &revoking.event, &revoking.roles, None).unwrap();
     assert_eq!(changes.revoked, [device(&kel, "laptop")]);
     assert!(changes.recommits_recovery());
 }
@@ -463,19 +531,19 @@ fn a_statement_the_rotation_does_not_anchor_is_not_read() {
             link("tablet"),
             Act::AddRecovery {
                 kind: Recovery::Service,
-                next: service.clone(),
+                next: key("mallory", 0).commitment(),
             },
         ],
     )
     .unwrap();
-    let changes = Changes::read(kel.state(), &drafted.event, &drafted.roles).unwrap();
+    let changes = Changes::read(kel.state(), &drafted.event, &drafted.roles, None).unwrap();
     assert_eq!(changes.recovery_came, [(Recovery::Service, service)]);
 
     let mut roles = drafted.roles.roles().to_vec();
     roles[4] = Role::Device(record("watch"));
     let shown = RoleStatement::new(roles).unwrap();
     assert!(matches!(
-        Changes::read(kel.state(), &drafted.event, &shown),
+        Changes::read(kel.state(), &drafted.event, &shown, None),
         Err(Refusal::Invalid(_))
     ));
 }
@@ -510,18 +578,87 @@ fn a_rotation_that_does_not_follow_the_state_is_not_read() {
     );
 
     assert!(matches!(
-        Changes::read(kel.state(), &rival.event, &rival.roles),
+        Changes::read(kel.state(), &rival.event, &rival.roles, None),
         Err(Refusal::Invalid(_))
     ));
-    let changes = Changes::read(&at_2, &rival.event, &rival.roles).unwrap();
-    assert_eq!(changes.linked, [device(&kel, "watch")]);
+    let changes = Changes::read(&at_2, &rival.event, &rival.roles, None).unwrap();
+    assert_eq!(changes.linked, [linked(&kel, "watch")]);
     assert_eq!(changes.revoked, []);
+}
+
+/// A rotation that links a tablet is read by the laptop that signs it second, and by the phone
+/// that asks, each giving its record key and the next key it made. Refused for the laptop,
+/// although the rules accept each and without its entry each reads as the tablet linked alone:
+/// mallory's digest in the laptop's entry, and the 2 devices' record keys exchanged by acts.
+/// Refused too: the laptop's record key in a second entry, and in none.
+#[test]
+fn a_rotation_that_moves_the_readers_own_entry_is_not_read() {
+    let alice = Alice::new();
+    let kel = alice.with_laptop();
+    let honest = Alice::rotation_2(&kel);
+    let read = |drafted: &Drafted, name: &str, generation: usize| {
+        let (own, next) = (record(name), key(name, generation).commitment());
+        let own = Some((&own, &next));
+        Changes::read(kel.state(), &drafted.event, &drafted.roles, own)
+    };
+    let shown = |drafted: &Drafted| {
+        Changes::read(kel.state(), &drafted.event, &drafted.roles, None).unwrap()
+    };
+    let refused = |drafted: &Drafted| {
+        let read = read(drafted, "laptop", 2);
+        assert!(matches!(read, Err(Refusal::Invalid(_))), "{read:?}");
+    };
+    assert_eq!(read(&honest, "laptop", 2), Ok(shown(&honest)));
+    assert_eq!(read(&honest, "phone", 3), Ok(shown(&honest)));
+
+    let substituted = Drafted {
+        event: changed(&honest.event, |draft| {
+            draft.next_digests[2] = key("mallory", 0).digest();
+        }),
+        roles: honest.roles.clone(),
+    };
+    let replace = |old: &str, new: &str| Act::ReplaceRecordKey {
+        old: record(old),
+        new: record(new),
+    };
+    let pair = [signer(0, "phone", 2), signer(2, "laptop", 1)];
+    let exchanged = draft::rotate(
+        kel.state(),
+        &pair,
+        &[
+            replace("phone", "spare"),
+            replace("laptop", "phone"),
+            replace("spare", "laptop"),
+            link("tablet"),
+        ],
+    )
+    .unwrap();
+    for moved in [&substituted, &exchanged] {
+        let message = alice.rotation_2_signed(&kel, &moved.event);
+        assert!(kel.ask(&moved.establishment(message)).is_ok());
+        assert_eq!(shown(moved), shown(&honest));
+        refused(moved);
+    }
+
+    let mut roles = honest.roles.roles().to_vec();
+    roles[3] = Role::Device(record("laptop"));
+    let roles = RoleStatement::new(roles).unwrap();
+    let twice = Drafted {
+        event: changed(&honest.event, |draft| {
+            draft.seals = vec![Seal::Digest(roles.said().clone())];
+        }),
+        roles,
+    };
+    refused(&twice);
+    let revoke = Act::Revoke {
+        record_key: record("laptop"),
+    };
+    refused(&draft::rotate(kel.state(), &pair, &[revoke]).unwrap());
 }
 
 /// A rotation signed by 2 of 3 devices that holds another next-key digest for the third, under
 /// the third's record key, is read as changing that device's commitment although its key did
-/// not sign; the rotation as drafted is read as changing none. No rule refuses the changed
-/// rotation: the second party's prompt is what names it.
+/// not sign, though the rules refuse it; the rotation as drafted is read as changing none.
 #[test]
 fn a_commitment_changed_without_its_keys_signature_is_read() {
     let alice = Alice::new();
@@ -533,7 +670,7 @@ fn a_commitment_changed_without_its_keys_signature_is_read() {
     )
     .unwrap();
     let read = |event| {
-        Changes::read(kel.state(), event, &drafted.roles)
+        Changes::read(kel.state(), event, &drafted.roles, None)
             .unwrap()
             .recommitted
     };
@@ -543,9 +680,4 @@ fn a_commitment_changed_without_its_keys_signature_is_read() {
         draft.next_digests[3] = key("mallory", 0).digest();
     });
     assert_eq!(read(&moved), [device(&kel, "tablet")]);
-
-    let (phone, laptop) = (key("phone", 3), key("laptop", 2));
-    let pair: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&laptop, 1, Some(2))];
-    let message = receipted(signed(&moved, pair), &kel.witnesses(), &alice.two());
-    assert!(kel.ask(&drafted.establishment(message)).is_ok());
 }

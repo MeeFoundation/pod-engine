@@ -24,7 +24,7 @@ pub enum CodeError {
     UnknownCode(String),
 }
 
-/// The 16 CESR indexed signature codes.
+/// The CESR indexed signature codes.
 ///
 /// Each variant maps to a fixed CESR hard code string, a sizage table entry,
 /// and metadata about its index mode, raw size, and capacity.
@@ -53,6 +53,10 @@ pub enum IndexedSigCode {
     Ed448,
     /// Ed448 current-only indexed signature — `"0B"`
     Ed448Crt,
+    /// ML-DSA-65 indexed signature — `"0G"`
+    MLDSA65,
+    /// ML-DSA-65 current-only indexed signature — `"0H"`
+    MLDSA65Crt,
     /// Ed25519 big indexed signature — `"2A"`
     Ed25519Big,
     /// Ed25519 big current-only indexed signature — `"2B"`
@@ -69,6 +73,10 @@ pub enum IndexedSigCode {
     Ed448Big,
     /// Ed448 big current-only indexed signature — `"3B"`
     Ed448BigCrt,
+    /// ML-DSA-65 big indexed signature — `"3G"`
+    MLDSA65Big,
+    /// ML-DSA-65 big current-only indexed signature — `"3H"`
+    MLDSA65BigCrt,
 }
 
 impl IndexedSigCode {
@@ -84,6 +92,8 @@ impl IndexedSigCode {
             Self::ECDSA256r1Crt => "F",
             Self::Ed448 => "0A",
             Self::Ed448Crt => "0B",
+            Self::MLDSA65 => "0G",
+            Self::MLDSA65Crt => "0H",
             Self::Ed25519Big => "2A",
             Self::Ed25519BigCrt => "2B",
             Self::ECDSA256k1Big => "2C",
@@ -92,6 +102,8 @@ impl IndexedSigCode {
             Self::ECDSA256r1BigCrt => "2F",
             Self::Ed448Big => "3A",
             Self::Ed448BigCrt => "3B",
+            Self::MLDSA65Big => "3G",
+            Self::MLDSA65BigCrt => "3H",
         }
     }
 
@@ -111,6 +123,8 @@ impl IndexedSigCode {
             "F" => Ok(Self::ECDSA256r1Crt),
             "0A" => Ok(Self::Ed448),
             "0B" => Ok(Self::Ed448Crt),
+            "0G" => Ok(Self::MLDSA65),
+            "0H" => Ok(Self::MLDSA65Crt),
             "2A" => Ok(Self::Ed25519Big),
             "2B" => Ok(Self::Ed25519BigCrt),
             "2C" => Ok(Self::ECDSA256k1Big),
@@ -119,6 +133,8 @@ impl IndexedSigCode {
             "2F" => Ok(Self::ECDSA256r1BigCrt),
             "3A" => Ok(Self::Ed448Big),
             "3B" => Ok(Self::Ed448BigCrt),
+            "3G" => Ok(Self::MLDSA65Big),
+            "3H" => Ok(Self::MLDSA65BigCrt),
             _ => Err(CodeError::UnknownCode(hard.to_owned())),
         }
     }
@@ -142,6 +158,10 @@ impl IndexedSigCode {
             | Self::ECDSA256r1Big
             | Self::ECDSA256r1BigCrt => Xizage::new(2, 4, 2, XizageSize::Fixed(92), 0),
             Self::Ed448Big | Self::Ed448BigCrt => Xizage::new(2, 6, 3, XizageSize::Fixed(160), 0),
+            Self::MLDSA65 | Self::MLDSA65Crt => Xizage::new(2, 2, 1, XizageSize::Fixed(4416), 0),
+            Self::MLDSA65Big | Self::MLDSA65BigCrt => {
+                Xizage::new(2, 6, 3, XizageSize::Fixed(4420), 0)
+            }
         }
     }
 
@@ -159,7 +179,9 @@ impl IndexedSigCode {
             | Self::Ed25519Big
             | Self::ECDSA256k1Big
             | Self::ECDSA256r1Big
-            | Self::Ed448Big => IndexMode::Both,
+            | Self::Ed448Big
+            | Self::MLDSA65
+            | Self::MLDSA65Big => IndexMode::Both,
 
             Self::Ed25519Crt
             | Self::ECDSA256k1Crt
@@ -168,7 +190,9 @@ impl IndexedSigCode {
             | Self::Ed25519BigCrt
             | Self::ECDSA256k1BigCrt
             | Self::ECDSA256r1BigCrt
-            | Self::Ed448BigCrt => IndexMode::CurrentOnly,
+            | Self::Ed448BigCrt
+            | Self::MLDSA65Crt
+            | Self::MLDSA65BigCrt => IndexMode::CurrentOnly,
         }
     }
 
@@ -183,7 +207,9 @@ impl IndexedSigCode {
             | Self::ECDSA256r1
             | Self::ECDSA256r1Crt
             | Self::Ed448
-            | Self::Ed448Crt => false,
+            | Self::Ed448Crt
+            | Self::MLDSA65
+            | Self::MLDSA65Crt => false,
 
             Self::Ed25519Big
             | Self::Ed25519BigCrt
@@ -192,14 +218,16 @@ impl IndexedSigCode {
             | Self::ECDSA256r1Big
             | Self::ECDSA256r1BigCrt
             | Self::Ed448Big
-            | Self::Ed448BigCrt => true,
+            | Self::Ed448BigCrt
+            | Self::MLDSA65Big
+            | Self::MLDSA65BigCrt => true,
         }
     }
 
     /// Returns the raw signature size in bytes.
     ///
     /// Ed25519 and ECDSA (256-bit) signatures are 64 bytes.
-    /// Ed448 signatures are 114 bytes.
+    /// Ed448 signatures are 114 bytes, ML-DSA-65 signatures 3,309.
     /// The size is the same regardless of small vs. big variants.
     #[must_use]
     pub const fn raw_size(&self) -> usize {
@@ -218,6 +246,8 @@ impl IndexedSigCode {
             | Self::ECDSA256r1BigCrt => 64,
 
             Self::Ed448 | Self::Ed448Crt | Self::Ed448Big | Self::Ed448BigCrt => 114,
+
+            Self::MLDSA65 | Self::MLDSA65Crt | Self::MLDSA65Big | Self::MLDSA65BigCrt => 3309,
         }
     }
 
@@ -274,6 +304,8 @@ impl IndexedSigCode {
             Self::ECDSA256r1Crt => Self::ECDSA256r1BigCrt,
             Self::Ed448 => Self::Ed448Big,
             Self::Ed448Crt => Self::Ed448BigCrt,
+            Self::MLDSA65 => Self::MLDSA65Big,
+            Self::MLDSA65Crt => Self::MLDSA65BigCrt,
             // Big variants are already handled above.
             _ => self,
         }
@@ -308,7 +340,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1, "E")]
     #[case(IndexedSigCode::ECDSA256r1Crt, "F")]
     #[case(IndexedSigCode::Ed448, "0A")]
+    #[case(IndexedSigCode::MLDSA65, "0G")]
     #[case(IndexedSigCode::Ed448Crt, "0B")]
+    #[case(IndexedSigCode::MLDSA65Crt, "0H")]
     #[case(IndexedSigCode::Ed25519Big, "2A")]
     #[case(IndexedSigCode::Ed25519BigCrt, "2B")]
     #[case(IndexedSigCode::ECDSA256k1Big, "2C")]
@@ -316,7 +350,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big, "2E")]
     #[case(IndexedSigCode::ECDSA256r1BigCrt, "2F")]
     #[case(IndexedSigCode::Ed448Big, "3A")]
+    #[case(IndexedSigCode::MLDSA65Big, "3G")]
     #[case(IndexedSigCode::Ed448BigCrt, "3B")]
+    #[case(IndexedSigCode::MLDSA65BigCrt, "3H")]
     fn as_str_values(#[case] code: IndexedSigCode, #[case] expected: &str) {
         assert_eq!(code.as_str(), expected);
     }
@@ -329,7 +365,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1, "E")]
     #[case(IndexedSigCode::ECDSA256r1Crt, "F")]
     #[case(IndexedSigCode::Ed448, "0A")]
+    #[case(IndexedSigCode::MLDSA65, "0G")]
     #[case(IndexedSigCode::Ed448Crt, "0B")]
+    #[case(IndexedSigCode::MLDSA65Crt, "0H")]
     #[case(IndexedSigCode::Ed25519Big, "2A")]
     #[case(IndexedSigCode::Ed25519BigCrt, "2B")]
     #[case(IndexedSigCode::ECDSA256k1Big, "2C")]
@@ -337,7 +375,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big, "2E")]
     #[case(IndexedSigCode::ECDSA256r1BigCrt, "2F")]
     #[case(IndexedSigCode::Ed448Big, "3A")]
+    #[case(IndexedSigCode::MLDSA65Big, "3G")]
     #[case(IndexedSigCode::Ed448BigCrt, "3B")]
+    #[case(IndexedSigCode::MLDSA65BigCrt, "3H")]
     fn from_hard_roundtrip(#[case] code: IndexedSigCode, #[case] wire: &str) {
         assert_eq!(IndexedSigCode::from_hard(wire).unwrap(), code);
         assert_eq!(IndexedSigCode::from_hard(code.as_str()).unwrap(), code);
@@ -382,6 +422,10 @@ mod tests {
         Xizage::new(1, 1, 0, XizageSize::Fixed(88), 0)
     )]
     #[case(IndexedSigCode::Ed448, Xizage::new(2, 2, 1, XizageSize::Fixed(156), 0))]
+    #[case(
+        IndexedSigCode::MLDSA65,
+        Xizage::new(2, 2, 1, XizageSize::Fixed(4416), 0)
+    )]
     #[case(
         IndexedSigCode::Ed448Crt,
         Xizage::new(2, 2, 1, XizageSize::Fixed(156), 0)
@@ -432,7 +476,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1, IndexMode::Both)]
     #[case(IndexedSigCode::ECDSA256r1Crt, IndexMode::CurrentOnly)]
     #[case(IndexedSigCode::Ed448, IndexMode::Both)]
+    #[case(IndexedSigCode::MLDSA65, IndexMode::Both)]
     #[case(IndexedSigCode::Ed448Crt, IndexMode::CurrentOnly)]
+    #[case(IndexedSigCode::MLDSA65Crt, IndexMode::CurrentOnly)]
     #[case(IndexedSigCode::Ed25519Big, IndexMode::Both)]
     #[case(IndexedSigCode::Ed25519BigCrt, IndexMode::CurrentOnly)]
     #[case(IndexedSigCode::ECDSA256k1Big, IndexMode::Both)]
@@ -440,7 +486,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big, IndexMode::Both)]
     #[case(IndexedSigCode::ECDSA256r1BigCrt, IndexMode::CurrentOnly)]
     #[case(IndexedSigCode::Ed448Big, IndexMode::Both)]
+    #[case(IndexedSigCode::MLDSA65Big, IndexMode::Both)]
     #[case(IndexedSigCode::Ed448BigCrt, IndexMode::CurrentOnly)]
+    #[case(IndexedSigCode::MLDSA65BigCrt, IndexMode::CurrentOnly)]
     fn mode_values(#[case] code: IndexedSigCode, #[case] expected: IndexMode) {
         assert_eq!(code.mode(), expected);
     }
@@ -455,7 +503,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1, false)]
     #[case(IndexedSigCode::ECDSA256r1Crt, false)]
     #[case(IndexedSigCode::Ed448, false)]
+    #[case(IndexedSigCode::MLDSA65, false)]
     #[case(IndexedSigCode::Ed448Crt, false)]
+    #[case(IndexedSigCode::MLDSA65Crt, false)]
     #[case(IndexedSigCode::Ed25519Big, true)]
     #[case(IndexedSigCode::Ed25519BigCrt, true)]
     #[case(IndexedSigCode::ECDSA256k1Big, true)]
@@ -463,7 +513,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big, true)]
     #[case(IndexedSigCode::ECDSA256r1BigCrt, true)]
     #[case(IndexedSigCode::Ed448Big, true)]
+    #[case(IndexedSigCode::MLDSA65Big, true)]
     #[case(IndexedSigCode::Ed448BigCrt, true)]
+    #[case(IndexedSigCode::MLDSA65BigCrt, true)]
     fn is_big_values(#[case] code: IndexedSigCode, #[case] expected: bool) {
         assert_eq!(code.is_big(), expected);
     }
@@ -478,7 +530,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1, 64)]
     #[case(IndexedSigCode::ECDSA256r1Crt, 64)]
     #[case(IndexedSigCode::Ed448, 114)]
+    #[case(IndexedSigCode::MLDSA65, 3309)]
     #[case(IndexedSigCode::Ed448Crt, 114)]
+    #[case(IndexedSigCode::MLDSA65Crt, 3309)]
     #[case(IndexedSigCode::Ed25519Big, 64)]
     #[case(IndexedSigCode::Ed25519BigCrt, 64)]
     #[case(IndexedSigCode::ECDSA256k1Big, 64)]
@@ -486,7 +540,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Big, 64)]
     #[case(IndexedSigCode::ECDSA256r1BigCrt, 64)]
     #[case(IndexedSigCode::Ed448Big, 114)]
+    #[case(IndexedSigCode::MLDSA65Big, 3309)]
     #[case(IndexedSigCode::Ed448BigCrt, 114)]
+    #[case(IndexedSigCode::MLDSA65BigCrt, 3309)]
     fn raw_size_values(#[case] code: IndexedSigCode, #[case] expected: usize) {
         assert_eq!(code.raw_size(), expected);
     }
@@ -503,7 +559,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Crt, 63)]
     // Small Ed448: ss=2, os=1 => 64^1 - 1 = 63
     #[case(IndexedSigCode::Ed448, 63)]
+    #[case(IndexedSigCode::MLDSA65, 63)]
     #[case(IndexedSigCode::Ed448Crt, 63)]
+    #[case(IndexedSigCode::MLDSA65Crt, 63)]
     // Big Ed25519/ECDSA: ss=4, os=2 => 64^2 - 1 = 4095
     #[case(IndexedSigCode::Ed25519Big, 4095)]
     #[case(IndexedSigCode::Ed25519BigCrt, 4095)]
@@ -513,7 +571,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1BigCrt, 4095)]
     // Big Ed448: ss=6, os=3 => 64^3 - 1 = 262_143
     #[case(IndexedSigCode::Ed448Big, 262_143)]
+    #[case(IndexedSigCode::MLDSA65Big, 262_143)]
     #[case(IndexedSigCode::Ed448BigCrt, 262_143)]
+    #[case(IndexedSigCode::MLDSA65BigCrt, 262_143)]
     fn max_index_values(#[case] code: IndexedSigCode, #[case] expected: u32) {
         assert_eq!(code.max_index(), expected);
     }
@@ -531,7 +591,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1Crt, None)]
     // Small Ed448 Both (os=1): 64^1 - 1 = 63
     #[case(IndexedSigCode::Ed448, Some(63))]
+    #[case(IndexedSigCode::MLDSA65, Some(63))]
     #[case(IndexedSigCode::Ed448Crt, None)]
+    #[case(IndexedSigCode::MLDSA65Crt, None)]
     // Big Both Ed25519/ECDSA (os=2): 64^2 - 1 = 4095
     #[case(IndexedSigCode::Ed25519Big, Some(4095))]
     #[case(IndexedSigCode::Ed25519BigCrt, None)]
@@ -541,7 +603,9 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1BigCrt, None)]
     // Big Ed448 Both (os=3): 64^3 - 1 = 262_143
     #[case(IndexedSigCode::Ed448Big, Some(262_143))]
+    #[case(IndexedSigCode::MLDSA65Big, Some(262_143))]
     #[case(IndexedSigCode::Ed448BigCrt, None)]
+    #[case(IndexedSigCode::MLDSA65BigCrt, None)]
     fn max_ondex_values(#[case] code: IndexedSigCode, #[case] expected: Option<u32>) {
         assert_eq!(code.max_ondex(), expected);
     }
@@ -556,6 +620,7 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256k1, 0, IndexedSigCode::ECDSA256k1)]
     #[case(IndexedSigCode::ECDSA256r1, 63, IndexedSigCode::ECDSA256r1)]
     #[case(IndexedSigCode::Ed448, 63, IndexedSigCode::Ed448)]
+    #[case(IndexedSigCode::MLDSA65, 63, IndexedSigCode::MLDSA65)]
     // Index exceeds small max: auto-upgrade
     #[case(IndexedSigCode::Ed25519, 64, IndexedSigCode::Ed25519Big)]
     #[case(IndexedSigCode::Ed25519Crt, 64, IndexedSigCode::Ed25519BigCrt)]
@@ -564,11 +629,14 @@ mod tests {
     #[case(IndexedSigCode::ECDSA256r1, 200, IndexedSigCode::ECDSA256r1Big)]
     #[case(IndexedSigCode::ECDSA256r1Crt, 200, IndexedSigCode::ECDSA256r1BigCrt)]
     #[case(IndexedSigCode::Ed448, 64, IndexedSigCode::Ed448Big)]
+    #[case(IndexedSigCode::MLDSA65, 64, IndexedSigCode::MLDSA65Big)]
     #[case(IndexedSigCode::Ed448Crt, 64, IndexedSigCode::Ed448BigCrt)]
+    #[case(IndexedSigCode::MLDSA65Crt, 64, IndexedSigCode::MLDSA65BigCrt)]
     // Already big: no change
     #[case(IndexedSigCode::Ed25519Big, 0, IndexedSigCode::Ed25519Big)]
     #[case(IndexedSigCode::Ed25519Big, 4095, IndexedSigCode::Ed25519Big)]
     #[case(IndexedSigCode::Ed448Big, 262_143, IndexedSigCode::Ed448Big)]
+    #[case(IndexedSigCode::MLDSA65Big, 262_143, IndexedSigCode::MLDSA65Big)]
     fn for_index_values(
         #[case] code: IndexedSigCode,
         #[case] index: u32,

@@ -2,7 +2,7 @@
 #[derive(Debug)]
 pub enum SizeType {
     /// Fixed total size; the value is the number of Base64 characters.
-    Fixed(u8),
+    Fixed(u16),
     /// Variable size using a small (1-byte) length field.
     Small,
     /// Variable size using a large (2-byte) length field.

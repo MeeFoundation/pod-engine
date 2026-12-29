@@ -4,8 +4,10 @@
 
 use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::borrow::Borrow;
 
 use crate::event::{DIGESTS, Event, Ilk, KEYS, Seal};
 use crate::message::Message;
@@ -71,12 +73,12 @@ pub struct KeyState {
     seals: Vec<Seal>,
 }
 
-/// What an event is checked against besides its own key state: the AID's accepted events so far
-/// and, for a delegated AID, its delegator's — both in order, the caller's to keep — and who
-/// checks it.
+/// What an event is checked against besides its own key state: the SAIDs of the AID's accepted
+/// events so far and, for a delegated AID, its delegator's accepted events — both in order, the
+/// caller's to keep — and who checks it.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Context<'a> {
-    pub accepted: &'a [Event],
+    pub accepted: &'a [Primitive],
     pub delegator: &'a [Event],
     pub validator: Validator,
 }
@@ -104,6 +106,24 @@ impl KeyState {
         message: &Message,
         context: Context<'_>,
     ) -> Result<Self, Verdict> {
+        Self::placed(state, message, context.accepted)?;
+        let next = match state {
+            None => incept(message),
+            Some(state) => state.advance(message),
+        }?;
+        if context.validator == Validator::Remote {
+            next.confirmed(message, context.delegator)?;
+        }
+        Ok(next)
+    }
+
+    /// Whether the event of `message` is the one that follows `state`, or an inception when
+    /// `state` is `None`: what [`Self::accept`] asks first, before any signature is verified.
+    pub fn placed(
+        state: Option<&Self>,
+        message: &Message,
+        accepted: &[Primitive],
+    ) -> Result<(), Verdict> {
         let event = message.event();
         if event.ilk() == Ilk::Receipt {
             return Err(refused("a receipt is no event of a KEL"));
@@ -116,12 +136,45 @@ impl KeyState {
         if event.ilk().is_inception() && event.sn() != 0 {
             return Err(refused("an inception past sequence number 0"));
         }
-        if let Some(verdict) = position(state, message, context.accepted) {
+        if let Some(verdict) = position(state, message, accepted) {
             return Err(verdict);
         }
-        match state {
-            None => incept(message, context),
-            Some(state) => state.advance(message, context),
+        let Some(state) = state else {
+            return if event.ilk().is_inception() {
+                Ok(())
+            } else {
+                Err(Verdict::AwaitingPrior { sn: 0 })
+            };
+        };
+        // keripy's `transferable`: a non-transferable prefix commits to no next key either.
+        if state.next_digests.is_empty() {
+            return Err(refused("an event of an AID that commits to no next key"));
+        }
+        if event.prior() != Some(&state.said) {
+            return Err(refused("a prior digest other than the latest event's SAID"));
+        }
+        Ok(())
+    }
+
+    /// What a [`Validator::Remote`] asks beyond a [`Validator::Witness`] of the event this key
+    /// state is after: the receipts `message` carries, then the approval in the `delegator`'s
+    /// events. The signatures are not verified again.
+    pub fn confirmed(&self, message: &Message, delegator: &[Event]) -> Result<(), Verdict> {
+        let event = message.event();
+        if event.said() != &self.said {
+            return Err(refused("another event than the latest accepted one"));
+        }
+        if !receipted(
+            message,
+            &self.witnesses,
+            &self.witnesses,
+            self.witness_threshold,
+        ) {
+            return Err(Verdict::AwaitingReceipts);
+        }
+        match &self.delegator {
+            Some(by) if event.ilk() != Ilk::Interaction => approved(event, by, delegator),
+            _ => Ok(()),
         }
     }
 
@@ -184,29 +237,25 @@ impl KeyState {
         &self.seals
     }
 
-    fn advance(&self, message: &Message, context: Context<'_>) -> Result<Self, Verdict> {
+    fn advance(&self, message: &Message) -> Result<Self, Verdict> {
         let event = message.event();
-        // keripy's `transferable`: a non-transferable prefix commits to no next key either.
-        if self.next_digests.is_empty() {
-            return Err(refused("an event of an AID that commits to no next key"));
-        }
-        if event.prior() != Some(&self.said) {
-            return Err(refused("a prior digest other than the latest event's SAID"));
-        }
         match event.ilk() {
             Ilk::Interaction => {
                 if self.establishment_only {
                     return Err(refused("an interaction event in an establishment-only KEL"));
                 }
-                let verified = signed(message, &self.keys, &self.key_threshold, &self.witnesses)?;
-                if context.validator == Validator::Remote {
-                    receipted(message, &self.witnesses, self.witness_threshold)?;
-                }
+                let signed = signed(
+                    message,
+                    &self.keys,
+                    &self.key_threshold,
+                    &self.witnesses,
+                    |_, _| None,
+                )?;
                 Ok(Self {
                     sn: event.sn(),
                     said: event.said().clone(),
                     ilk: event.ilk(),
-                    signers: slots(&verified, |_| None),
+                    signers: signed.slots,
                     seals: event.seals().to_vec(),
                     ..self.clone()
                 })
@@ -224,26 +273,15 @@ impl KeyState {
                 let witnesses = rotated(&self.witnesses, event.cuts(), event.adds())?;
                 let witness_threshold = event.witness_threshold().unwrap_or(0);
                 bounded(witness_threshold, &witnesses)?;
-                let verified = signed(message, event.keys(), &key_threshold, &witnesses)?;
-                let exposed =
-                    |v: &Verified| v.ondex.and_then(|o| self.exposes(event.keys(), v.index, o));
-                let slots_exposed: Vec<usize> = verified
-                    .iter()
-                    .filter_map(exposed)
-                    .filter_map(|o| usize::try_from(o).ok())
-                    .collect();
-                if !self.next_threshold.met_by(&slots_exposed) {
+                let signed = signed(
+                    message,
+                    event.keys(),
+                    &key_threshold,
+                    &witnesses,
+                    |index, ondex| self.exposes(event.keys(), index, ondex),
+                )?;
+                if !self.next_threshold.met_by(&signed.exposed()) {
                     return Err(Verdict::AwaitingSignatures);
-                }
-                if context.validator == Validator::Remote {
-                    receipted(message, &witnesses, witness_threshold)?;
-                }
-                if let Some(delegator) = self
-                    .delegator
-                    .as_ref()
-                    .filter(|_| context.validator == Validator::Remote)
-                {
-                    approved(event, delegator, context.delegator)?;
                 }
                 Ok(Self {
                     sn: event.sn(),
@@ -255,7 +293,7 @@ impl KeyState {
                     next_threshold,
                     witnesses,
                     witness_threshold,
-                    signers: slots(&verified, exposed),
+                    signers: signed.slots,
                     seals: event.seals().to_vec(),
                     ..self.clone()
                 })
@@ -275,7 +313,11 @@ impl KeyState {
 }
 
 /// The verdict on an event at a position already taken, or ahead of the next one.
-fn position(state: Option<&KeyState>, message: &Message, accepted: &[Event]) -> Option<Verdict> {
+fn position(
+    state: Option<&KeyState>,
+    message: &Message,
+    accepted: &[Primitive],
+) -> Option<Verdict> {
     let event = message.event();
     let next = state.map_or(0, |s| s.sn + 1);
     if event.sn() > next {
@@ -288,9 +330,9 @@ fn position(state: Option<&KeyState>, message: &Message, accepted: &[Event]) -> 
         .ok()
         .and_then(|sn| accepted.get(sn));
     match taken {
-        Some(taken) if taken.said() == event.said() => Some(Verdict::Duplicate),
+        Some(taken) if taken == event.said() => Some(Verdict::Duplicate),
         Some(taken) => Some(Verdict::LikelyDuplicitous {
-            accepted: taken.said().clone(),
+            accepted: taken.clone(),
             rival: Box::new(message.clone()),
         }),
         None => Some(refused(
@@ -299,11 +341,8 @@ fn position(state: Option<&KeyState>, message: &Message, accepted: &[Event]) -> 
     }
 }
 
-fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> {
+fn incept(message: &Message) -> Result<KeyState, Verdict> {
     let event = message.event();
-    if !event.ilk().is_inception() {
-        return Err(Verdict::AwaitingPrior { sn: 0 });
-    }
     let establishment_only = event
         .traits()
         .iter()
@@ -313,26 +352,14 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
         })?;
     let (key_threshold, next_threshold) = keys_and_next(event)?;
     let witnesses = event.witnesses().to_vec();
-    if witnesses
-        .iter()
-        .enumerate()
-        .any(|(i, w)| witnesses.iter().skip(i + 1).any(|v| v == w))
-    {
+    if texts(&witnesses).len() != witnesses.len() {
         return Err(refused("a witness listed twice"));
     }
     let witness_threshold = event.witness_threshold().unwrap_or(0);
     bounded(witness_threshold, &witnesses)?;
-    let verified = signed(message, event.keys(), &key_threshold, &witnesses)?;
-    if context.validator == Validator::Remote {
-        receipted(message, &witnesses, witness_threshold)?;
-    }
-    let delegator = event.delegator().cloned();
-    if let Some(delegator) = delegator
-        .as_ref()
-        .filter(|_| context.validator == Validator::Remote)
-    {
-        approved(event, delegator, context.delegator)?;
-    }
+    let signed = signed(message, event.keys(), &key_threshold, &witnesses, |_, _| {
+        None
+    })?;
     Ok(KeyState {
         prefix: event.prefix().clone(),
         sn: 0,
@@ -345,8 +372,8 @@ fn incept(message: &Message, context: Context<'_>) -> Result<KeyState, Verdict> 
         witnesses,
         witness_threshold,
         establishment_only,
-        delegator,
-        signers: slots(&verified, |_| None),
+        delegator: event.delegator().cloned(),
+        signers: signed.slots,
         seals: event.seals().to_vec(),
     })
 }
@@ -410,111 +437,162 @@ fn rotated(
     cuts: &[Primitive],
     adds: &[Primitive],
 ) -> Result<Vec<Primitive>, Verdict> {
-    let distinct = |list: &[Primitive]| {
-        list.iter()
-            .enumerate()
-            .all(|(i, w)| !list.iter().skip(i + 1).any(|v| v == w))
-    };
-    if !distinct(cuts) || !distinct(adds) {
+    let (listed, cut, added) = (texts(prior), texts(cuts), texts(adds));
+    if cut.len() != cuts.len() || added.len() != adds.len() {
         return Err(refused("a witness cut or added twice"));
     }
-    if !cuts.iter().all(|c| prior.contains(c)) {
+    if !cut.is_subset(&listed) {
         return Err(refused("a cut of a witness not listed"));
     }
-    if adds.iter().any(|a| cuts.contains(a) || prior.contains(a)) {
+    if !added.is_disjoint(&cut) || !added.is_disjoint(&listed) {
         return Err(refused("an add of a witness listed or cut"));
     }
     Ok(prior
         .iter()
-        .filter(|w| !cuts.contains(w))
+        .filter(|w| !cut.contains(w.to_text()))
         .chain(adds)
         .cloned()
         .collect())
 }
 
-/// A controller's signature that verifies under the key at its index, with the prior next-key
-/// index its code claims.
-struct Verified {
-    index: u32,
-    ondex: Option<u32>,
+/// The texts of `items`: a KEL's sender sets how many it lists, so they are searched as a set.
+fn texts(items: &[Primitive]) -> BTreeSet<&str> {
+    items.iter().map(Primitive::to_text).collect()
 }
 
-/// The signatures that verify under `keys`, once they meet `threshold`; a witness whose prefix is
-/// no key refuses the event once a signature verifies, where keripy refuses it.
+/// The keys whose signatures verify, one slot each in the order the signatures came, and every
+/// prior next-key slot each of them exposes.
+#[derive(Default)]
+struct Signed {
+    slots: Vec<Slot>,
+    places: BTreeMap<u32, usize>,
+    exposures: BTreeSet<(u32, u32)>,
+}
+
+impl Signed {
+    /// Counts a signature that verifies: a copy, or the same signature under another code, adds
+    /// no slot.
+    fn count(&mut self, index: u32, exposed: Option<u32>) {
+        self.exposures.extend(exposed.map(|o| (index, o)));
+        let place = *self.places.entry(index).or_insert(self.slots.len());
+        match self.slots.get_mut(place) {
+            Some(slot) => slot.exposed = slot.exposed.or(exposed),
+            None => self.slots.push(Slot { index, exposed }),
+        }
+    }
+
+    fn indices(&self) -> Vec<usize> {
+        positions(self.places.keys())
+    }
+
+    /// The prior next-key slots exposed.
+    fn exposed(&self) -> Vec<usize> {
+        positions(self.exposures.iter().map(|(_, slot)| slot))
+    }
+}
+
+fn positions<'i>(indices: impl IntoIterator<Item = &'i u32>) -> Vec<usize> {
+    indices
+        .into_iter()
+        .filter_map(|&index| usize::try_from(index).ok())
+        .collect()
+}
+
+/// The keys whose signatures verify, once they meet `threshold`; `exposes` answers the prior
+/// next-key slot a key's index and the one its signature claims expose. A witness whose prefix
+/// is no key refuses the event once a signature verifies, where keripy refuses it.
 fn signed(
     message: &Message,
     keys: &[Primitive],
     threshold: &Threshold,
     witnesses: &[Primitive],
-) -> Result<Vec<Verified>, Verdict> {
+    exposes: impl Fn(u32, u32) -> Option<u32>,
+) -> Result<Signed, Verdict> {
     let text = message.event().text().as_bytes();
-    let verified: Vec<Verified> = message
+    let signed = message
         .signatures()
         .iter()
-        .filter(|s| key_at(keys, s).is_some_and(|key| signature::indexed_verifies(key, text, s)))
-        .map(|s| Verified {
-            index: s.index(),
-            ondex: s.ondex(),
-        })
-        .collect();
-    if verified.is_empty() {
+        .fold(Signed::default(), |mut signed, s| {
+            let index = s.index();
+            let slot = || s.ondex().and_then(|ondex| exposes(index, ondex));
+            // Each verification hashes the whole text, so a signature that could add nothing is
+            // not verified. Only one that verified rules another out, and only for the slots it
+            // exposed: a relay may put a bad copy first, or one that names no prior slot.
+            let adds = !signed.places.contains_key(&index)
+                || slot().is_some_and(|slot| !signed.exposures.contains(&(index, slot)));
+            if adds && key_at(keys, s).is_some_and(|key| signature::indexed_verifies(key, text, s))
+            {
+                signed.count(index, slot());
+            }
+            signed
+        });
+    if signed.slots.is_empty() {
         return Err(refused("no signature that verifies"));
     }
     if !witnesses.iter().all(|w| KEYS.contains(&w.code())) {
         return Err(refused("a witness whose prefix is no key"));
     }
-    let indices: Vec<usize> = verified
-        .iter()
-        .filter_map(|s| usize::try_from(s.index).ok())
-        .collect();
-    if !threshold.met_by(&indices) {
+    if !threshold.met_by(&signed.indices()) {
         return Err(Verdict::AwaitingSignatures);
     }
-    Ok(verified)
-}
-
-/// One slot per signing index, in the order the signatures came: a copy of a signature, or the
-/// same signature under another code, adds no slot.
-fn slots(verified: &[Verified], exposed: impl Fn(&Verified) -> Option<u32>) -> Vec<Slot> {
-    verified.iter().fold(Vec::new(), |mut slots: Vec<Slot>, v| {
-        match slots.iter_mut().find(|s| s.index == v.index) {
-            Some(slot) => slot.exposed = slot.exposed.or_else(|| exposed(v)),
-            None => slots.push(Slot {
-                index: v.index,
-                exposed: exposed(v),
-            }),
-        }
-        slots
-    })
+    Ok(signed)
 }
 
 fn key_at<'k>(keys: &'k [Primitive], signature: &IndexedSignature) -> Option<&'k Primitive> {
     keys.get(usize::try_from(signature.index()).ok()?)
 }
 
-/// Enough of the listed witnesses receipted the event: by an indexed signature into the list, or
-/// by a receipt couple naming one of them.
-fn receipted(message: &Message, witnesses: &[Primitive], threshold: u128) -> Result<(), Verdict> {
+/// Whether at least `threshold` witnesses of the list `counted` receipted the event of `message`,
+/// by an indexed signature into the list `indexed` or by a receipt couple. The 2 lists are one for
+/// the event's own receipts, and differ for a rule over another list, such as the previous one.
+pub fn receipted(
+    message: &Message,
+    indexed: &[Primitive],
+    counted: &[Primitive],
+    threshold: u128,
+) -> bool {
+    let Ok(needed) = usize::try_from(threshold) else {
+        return false;
+    };
     let text = message.event().text().as_bytes();
-    let mut receiptors: Vec<&Primitive> = message
+    let counted = texts(counted);
+    let signatures = message
         .witness_signatures()
         .iter()
-        .filter_map(|s| key_at(witnesses, s).filter(|w| signature::indexed_verifies(w, text, s)))
-        .chain(
-            message
-                .receipts()
-                .iter()
-                .filter(|(w, s)| witnesses.contains(w) && signature::plain_verifies(w, text, s))
-                .map(|(w, _)| w),
-        )
-        .collect();
+        .filter_map(|s| key_at(indexed, s).map(|w| (w, Receipt::Indexed(s))));
+    let couples = message
+        .receipts()
+        .iter()
+        .map(|(w, s)| (w, Receipt::Couple(s)));
     // A witness counts once under however many codes its receipt comes; keripy counts each code.
-    receiptors.sort_by(|a, b| a.to_text().cmp(b.to_text()));
-    receiptors.dedup();
-    if u128::try_from(receiptors.len()).is_ok_and(|n| n >= threshold) {
-        Ok(())
-    } else {
-        Err(Verdict::AwaitingReceipts)
+    // Neither a second receipt of one nor any past the threshold is verified.
+    let mut receiptors = BTreeSet::new();
+    signatures
+        .chain(couples)
+        .filter(|(witness, receipt)| {
+            let name = witness.to_text();
+            counted.contains(name)
+                && !receiptors.contains(name)
+                && receipt.verifies(witness, text)
+                && receiptors.insert(name)
+        })
+        .take(needed)
+        .count()
+        == needed
+}
+
+/// The 2 forms a witness's receipt comes in.
+enum Receipt<'m> {
+    Indexed(&'m IndexedSignature),
+    Couple(&'m Primitive),
+}
+
+impl Receipt<'_> {
+    fn verifies(&self, witness: &Primitive, text: &[u8]) -> bool {
+        match self {
+            Self::Indexed(s) => signature::indexed_verifies(witness, text, s),
+            Self::Couple(s) => signature::plain_verifies(witness, text, s),
+        }
     }
 }
 
@@ -540,27 +618,28 @@ fn refused(why: &str) -> Verdict {
 }
 
 /// The key state a KEL's messages fold to, each accepted in turn as by [`Validator::Remote`], with
-/// the accepted events; the first message that is not accepted stops the fold with its verdict.
-/// A controller or a witness folds its KEL through [`KeyState::accept`], each event checked as
-/// it was.
-pub fn fold<'m>(
-    messages: impl IntoIterator<Item = &'m Message>,
+/// the accepted events' SAIDs; the first message that is not accepted stops the fold with its
+/// verdict. A message given by value is dropped before the next one is taken. A controller or a
+/// witness folds its KEL through [`KeyState::accept`], each event checked as it was.
+pub fn fold<M: Borrow<Message>>(
+    messages: impl IntoIterator<Item = M>,
     delegator: &[Event],
-) -> Result<(KeyState, Vec<Event>), Verdict> {
-    let (state, events) = messages.into_iter().try_fold(
+) -> Result<(KeyState, Vec<Primitive>), Verdict> {
+    let (state, accepted) = messages.into_iter().try_fold(
         (None::<KeyState>, Vec::new()),
-        |(state, mut events), message| {
+        |(state, mut accepted), message| {
+            let message = message.borrow();
             let context = Context {
-                accepted: &events,
+                accepted: &accepted,
                 delegator,
                 validator: Validator::Remote,
             };
             let next = KeyState::accept(state.as_ref(), message, context)?;
-            events.push(message.event().clone());
-            Ok::<_, Verdict>((Some(next), events))
+            accepted.push(message.event().said().clone());
+            Ok::<_, Verdict>((Some(next), accepted))
         },
     )?;
     state
-        .map(|s| (s, events))
+        .map(|s| (s, accepted))
         .ok_or_else(|| Verdict::Refused(Refusal::Invalid("an empty KEL".to_owned())))
 }

@@ -12,7 +12,7 @@ use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Primitive};
 use kerita::state::{Context, KeyState, Validator, Verdict as Kerita};
 use pdn_keri::draft::{self, Act, Drafted, Refused};
-use pdn_keri::state::Verdict;
+use pdn_keri::state::{Verdict, fold};
 use support::{Alice, Kel, Signs, Witness, key, prefixes, receipted, signed, signer};
 
 /// The rotation after Alice's rotation 1 that removes `cuts` and adds `adds`, signed by her
@@ -66,7 +66,7 @@ impl Move {
     /// What `kerita` alone answers, counting the receipts of the list the rotation sets.
     fn kerita(&self, message: &Message) -> Result<KeyState, Kerita> {
         let context = Context {
-            accepted: &self.kel.events,
+            accepted: self.kel.state().accepted(),
             delegator: &[],
             validator: Validator::Remote,
         };
@@ -164,12 +164,35 @@ fn a_witness_that_stays_counts_toward_both_lists() {
     let forged = IndexedSignature::new(&t[1].prefix(), 1, Some(1), raw.raw()).unwrap();
     let with_forged = receipted_by(&[&t[0], &a[0]]).witnessed(forged);
     let context = Context {
-        accepted: &kel.events,
+        accepted: kel.state().accepted(),
         delegator: &[],
         validator: Validator::Remote,
     };
     assert!(KeyState::accept(Some(kel.state().key_state()), &with_forged, context).is_ok());
     assert_eq!(by(with_forged), Err(Verdict::AwaitingPreviousReceipts));
+}
+
+/// A fold that stops at a rotation still waiting for receipts hands back the state before it and
+/// reads no further, and a fold from that state takes the rotation once its receipts are in, to
+/// the state the whole KEL folds to at once.
+#[test]
+fn a_fold_goes_on_from_the_state_it_stopped_at() {
+    let m = Move::new();
+    let (t, a) = (&m.alice.tellipod, &m.alice.company);
+    let waiting = m.drafted.establishment(m.by(&[&a[0], &a[1]]));
+    let complete = m.drafted.establishment(m.by(&[&a[0], &a[1], &t[0], &t[1]]));
+    let kel = &m.kel.establishments;
+
+    let mut read = 0;
+    let given = kel.iter().chain([&waiting, &complete]);
+    let (reached, verdict) = fold(None, given.inspect(|_| read += 1)).unwrap_err();
+    assert_eq!(verdict, Verdict::AwaitingPreviousReceipts);
+    assert_eq!(reached, m.kel.state);
+    assert_eq!(read, kel.len() + 1);
+
+    let whole = fold(None, kel.iter().chain([&complete])).unwrap();
+    assert_eq!(whole.as_ref().map(|s| s.key_state().sn()), Some(2));
+    assert_eq!(fold(reached, [&complete]), Ok(whole));
 }
 
 /// A witness of the list the rotation sets gets an indexed signature at its index there, and a

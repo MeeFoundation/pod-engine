@@ -11,18 +11,22 @@ ARG KERIPY_PIN
 RUN printf '%s' "$KERIPY_PIN" | grep -qxE '[0-9a-f]{40}' \
     || { echo "KERIPY_PIN is not a full commit hash: '$KERIPY_PIN'" >&2; exit 1; }
 
-# libsodium for pysodium, a compiler for keripy's native dependencies.
+# libsodium for pysodium, a compiler for keripy's native dependencies, openssl for the
+# deterministic ML-DSA signatures of determinism.py.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libsodium23 git ca-certificates build-essential \
+    && apt-get install -y --no-install-recommends libsodium23 git ca-certificates build-essential openssl \
     && rm -rf /var/lib/apt/lists/*
 
 COPY constraints.txt /opt/oracle/constraints.txt
+# P7D: the quarantine every version Cargo.lock takes waits out
+# (code-practices/dependency-updates.md), which matters where the pin moves and
+# the constraints are resolved anew.
 RUN git init -q /opt/keripy \
     && git -C /opt/keripy remote add origin https://github.com/WebOfTrust/keripy \
     && git -C /opt/keripy fetch -q --depth 1 origin "$KERIPY_PIN" \
     && git -C /opt/keripy checkout -q FETCH_HEAD \
     && test "$(git -C /opt/keripy rev-parse HEAD)" = "$KERIPY_PIN" \
-    && pip install --no-cache-dir -q -c /opt/oracle/constraints.txt "/opt/keripy[test]"
+    && pip install --no-cache-dir -q --uploaded-prior-to P7D -c /opt/oracle/constraints.txt "/opt/keripy[test]"
 
 ENV KERIPY_PIN=${KERIPY_PIN}
 COPY *.py /opt/oracle/

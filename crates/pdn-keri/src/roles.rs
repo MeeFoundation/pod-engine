@@ -1,6 +1,11 @@
 //! The role statement an establishment event anchors, and the device id it gives each device.
 //! Spec: `pdn-keri/role-statement`.
 
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use kerita::count;
 use kerita::primitive::{Primitive, Refusal};
 
@@ -12,18 +17,20 @@ const GROUP: &str = "-J";
 const SAID_LENGTH: usize = 44;
 const DUMMY: &str = "############################################";
 const DEVICE_ID_CONTEXT: &str = "pdn/device-id/v1";
+/// The code of every key of a key set and of a device's record key: ML-DSA-65, transferable.
+pub(crate) const ML_DSA_65: &str = "2AAE";
 
-/// A device's record key: a P-256 key under `1AAJ`.
+/// A device's record key: an ML-DSA-65 key under `2AAE`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RecordKey(String);
 
 impl RecordKey {
     pub fn new(key: &Primitive) -> Result<Self, Refusal> {
-        if key.code() == "1AAJ" {
+        if key.code() == ML_DSA_65 {
             Ok(Self(key.to_text().to_owned()))
         } else {
             Err(Refusal::Invalid(format!(
-                "a record key under {}, where a device's record key is a P-256 key",
+                "a record key under {}, where a device's record key is an ML-DSA-65 key",
                 key.code()
             )))
         }
@@ -89,7 +96,7 @@ impl RoleStatement {
             let content = format!("{}{said}{entries}", tag.to_text());
             Ok(format!(
                 "{}{content}",
-                count::write(GROUP, content.len() / 4)
+                count::write(GROUP, content.len() / 4)?
             ))
         };
         let said = Primitive::new("E", blake3::hash(body(DUMMY)?.as_bytes()).as_bytes())?;
