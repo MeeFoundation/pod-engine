@@ -12,7 +12,7 @@ use kerita::message::Message;
 use kerita::primitive::{IndexedSignature, Primitive};
 use kerita::state::KeyState;
 use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
-use pdn_keri::draft::{self, Act, Drafted, Inception, Signer};
+use pdn_keri::draft::{self, Act, Drafted, Inception, KeyCommitment, Signer};
 use pdn_keri::establishment::Establishment;
 use pdn_keri::roles::{RecordKey, Recovery};
 use pdn_keri::state::{IdentityState, Verdict};
@@ -28,8 +28,14 @@ pub trait Signs {
     fn public(&self) -> Primitive;
     fn sign(&self, text: &[u8]) -> Vec<u8>;
 
+    /// The digest an event commits to the key by, whatever the key's type.
     fn digest(&self) -> Primitive {
-        draft::commitment(&self.public()).unwrap()
+        let hash = blake3::hash(self.public().to_text().as_bytes());
+        Primitive::new("E", hash.as_bytes()).unwrap()
+    }
+
+    fn commitment(&self) -> KeyCommitment {
+        KeyCommitment::new(&self.public()).unwrap()
     }
 }
 
@@ -272,9 +278,9 @@ impl Alice {
     pub fn inception(&self) -> Drafted {
         draft::incept(&Inception {
             key: key("phone", 0).public(),
-            next: key("phone", 1).digest(),
+            next: key("phone", 1).commitment(),
             record_key: record("phone"),
-            recovery: vec![(Recovery::Paper, key("paper", 0).digest())],
+            recovery: vec![(Recovery::Paper, key("paper", 0).commitment())],
             witnesses: prefixes(&self.tellipod),
         })
         .unwrap()
@@ -296,7 +302,7 @@ impl Alice {
             kel.state(),
             &[signer(0, "phone", 1)],
             &[Act::Link {
-                next: key("laptop", 1).digest(),
+                next: key("laptop", 1).commitment(),
                 record_key: record("laptop"),
             }],
         )
@@ -320,7 +326,7 @@ impl Alice {
             kel.state(),
             &[signer(0, "phone", 2), signer(2, "laptop", 1)],
             &[Act::Link {
-                next: key("tablet", 1).digest(),
+                next: key("tablet", 1).commitment(),
                 record_key: record("tablet"),
             }],
         )
@@ -359,6 +365,6 @@ pub fn signer(slot: usize, name: &str, generation: usize) -> Signer {
     Signer {
         slot,
         key: key(name, generation).public(),
-        next: Some(key(name, generation + 1).digest()),
+        next: Some(key(name, generation + 1).commitment()),
     }
 }

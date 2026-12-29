@@ -17,7 +17,7 @@ fn size(drafted: &Drafted) -> usize {
 
 fn link(name: &str) -> Act {
     Act::Link {
-        next: key(name, 1).digest(),
+        next: key(name, 1).commitment(),
         record_key: record(name),
     }
 }
@@ -62,11 +62,11 @@ fn the_size_of_a_rotation_with_its_role_statement() {
         .map(|n| link(&format!("extra-{n}")))
         .chain([
             Act::SetCoSigner {
-                next: key("co-signer", 0).digest(),
+                next: key("co-signer", 0).commitment(),
             },
             Act::AddRecovery {
                 kind: Recovery::Service,
-                next: key("service", 0).digest(),
+                next: key("service", 0).commitment(),
             },
         ])
         .collect();

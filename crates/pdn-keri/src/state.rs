@@ -214,7 +214,7 @@ mod tests {
     use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
 
     use super::*;
-    use crate::draft::{self, Drafted, Inception, Refused, Signer};
+    use crate::draft::{self, Drafted, Inception, KeyCommitment, Refused, Signer};
 
     fn key(name: &str) -> SigningKey<MlDsa65> {
         let seed: [u8; 32] = blake3::hash(name.as_bytes()).into();
@@ -225,8 +225,8 @@ mod tests {
         Primitive::new("2AAE", &key.verifying_key().encode()).unwrap()
     }
 
-    fn commitment(key: &SigningKey<MlDsa65>) -> Primitive {
-        draft::commitment(&public(key)).unwrap()
+    fn commitment(key: &SigningKey<MlDsa65>) -> KeyCommitment {
+        KeyCommitment::new(&public(key)).unwrap()
     }
 
     /// `drafted` signed by its one current key, without receipts.

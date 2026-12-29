@@ -10,10 +10,11 @@ use kerita::primitive::{Primitive, Refusal};
 use kerita::threshold::{Threshold, Weight};
 use pdn_keri::Rule;
 use pdn_keri::changes::Changes;
-use pdn_keri::draft::{self, Act, Drafted, Inception, Refused, Signer};
+use pdn_keri::draft::{self, Act, Drafted, Inception, KeyCommitment, Refused, Signer};
 use pdn_keri::roles::{Device, Recovery, Role, RoleStatement};
 use support::{
-    Alice, Kel, Signs, Witness, changed, key, prefixes, receipted, record, signed, signer,
+    Alice, EdKey, Kel, P256Key, Signs, Witness, changed, key, prefixes, receipted, record, signed,
+    signer,
 };
 
 const HALF: (u64, u64) = (1, 2);
@@ -33,7 +34,7 @@ fn fractions(threshold: Option<&Threshold>) -> Vec<(u64, u64)> {
 
 fn link(name: &str) -> Act {
     Act::Link {
-        next: key(name, 1).digest(),
+        next: key(name, 1).commitment(),
         record_key: record(name),
     }
 }
@@ -79,7 +80,7 @@ fn a_drafted_inception_passes_the_rules_before_receipts() {
     let under = |witnesses: Vec<Primitive>| {
         draft::incept(&Inception {
             key: key("phone", 0).public(),
-            next: key("phone", 1).digest(),
+            next: key("phone", 1).commitment(),
             record_key: record("phone"),
             recovery: Vec::new(),
             witnesses,
@@ -109,7 +110,7 @@ fn a_sole_device_links_a_second_device_alone() {
     let wrong_key = Signer {
         slot: 0,
         key: key("laptop", 1).public(),
-        next: Some(key("laptop", 2).digest()),
+        next: Some(key("laptop", 2).commitment()),
     };
     assert!(matches!(
         draft::rotate(alice.incepted().state(), &[wrong_key], &[link("laptop")]),
@@ -229,11 +230,11 @@ fn a_change_of_operator_is_one_rotation() {
         &[signer(0, "phone", 2), signer(2, "laptop", 1)],
         &[
             Act::SetCoSigner {
-                next: key("tellipod-co-signer", 3).digest(),
+                next: key("tellipod-co-signer", 3).commitment(),
             },
             Act::AddRecovery {
                 kind: Recovery::Service,
-                next: key("tellipod-service", 3).digest(),
+                next: key("tellipod-service", 3).commitment(),
             },
         ],
     )
@@ -259,11 +260,11 @@ fn a_change_of_operator_is_one_rotation() {
                 adds: prefixes(a),
             },
             Act::SetCoSigner {
-                next: key("company-co-signer", 4).digest(),
+                next: key("company-co-signer", 4).commitment(),
             },
             Act::ReplaceRecovery {
                 old: key("tellipod-service", 3).digest(),
-                next: key("company-service", 4).digest(),
+                next: key("company-service", 4).commitment(),
             },
         ],
     )
@@ -312,7 +313,7 @@ fn a_draft_the_rules_refuse_is_not_drafted() {
     ));
 
     let pair = [signer(0, "phone", 2), signer(2, "laptop", 1)];
-    let shared = key("shared", 0).digest();
+    let shared = key("shared", 0).commitment();
     let two_roles = [
         Act::SetCoSigner {
             next: shared.clone(),
@@ -323,7 +324,7 @@ fn a_draft_the_rules_refuse_is_not_drafted() {
         },
     ];
     let two_devices = [Act::Link {
-        next: key("phone", 3).digest(),
+        next: key("phone", 3).commitment(),
         record_key: record("tablet"),
     }];
     for acts in [&two_roles[..], &two_devices[..]] {
@@ -352,10 +353,10 @@ fn a_draft_the_rules_refuse_is_not_drafted() {
     );
 }
 
-/// A draft that `kerita` would refuse for its witnesses or its next keys is not drafted: a
-/// change of witnesses that adds the one it cuts, cuts one the previous event does not list,
-/// adds one it lists or names one twice, an inception that lists a witness twice, and a next key
-/// given where its digest stands. Drafted beside them: the change that replaces 1 of 3.
+/// A draft that `kerita` would refuse for its witnesses is not drafted: a change of witnesses
+/// that adds the one it cuts, cuts one the previous event does not list, adds one it lists or
+/// names one twice, and an inception that lists a witness twice. Drafted beside them: the change
+/// that replaces 1 of 3.
 #[test]
 fn a_draft_kerita_would_refuse_is_not_drafted() {
     let alice = Alice::new();
@@ -376,23 +377,45 @@ fn a_draft_kerita_would_refuse_is_not_drafted() {
     assert!(input(moved(&[], &t[..1])));
     assert!(input(moved(&[], &[a[0].clone(), a[0].clone()])));
 
-    let inception = |witnesses: Vec<Primitive>, next: Primitive| {
-        draft::incept(&Inception {
-            key: key("phone", 0).public(),
-            next,
-            record_key: record("phone"),
-            recovery: vec![(Recovery::Paper, key("paper", 0).digest())],
-            witnesses,
-        })
-    };
-    let twice = vec![t[0].clone(), t[0].clone(), t[1].clone()];
-    assert!(input(inception(twice, key("phone", 1).digest())));
-    assert!(input(inception(t, key("phone", 1).public())));
-    let link = Act::Link {
-        next: key("tablet", 1).public(),
-        record_key: record("tablet"),
-    };
-    assert!(input(draft::rotate(kel.state(), &pair, &[link])));
+    let twice = draft::incept(&Inception {
+        key: key("phone", 0).public(),
+        next: key("phone", 1).commitment(),
+        record_key: record("phone"),
+        recovery: vec![(Recovery::Paper, key("paper", 0).commitment())],
+        witnesses: vec![t[0].clone(), t[0].clone(), t[1].clone()],
+    });
+    assert!(input(twice));
+}
+
+/// An ML-DSA-65 key is committed as a next key, by the digest an event holds, and the digest
+/// another device sent of it makes the same commitment. Refused, before there is an event to
+/// draft: a P-256 key, an Ed25519 key and an ML-DSA-65 key under the non-transferable code; and
+/// a key sent where its digest stands, an Ed25519 key too, whose text is as long as a digest's.
+#[test]
+fn a_next_key_is_committed_as_an_mldsa65_key_alone() {
+    let laptop = key("laptop", 1);
+    let own = KeyCommitment::new(&laptop.public()).unwrap();
+    assert_eq!(own.digest(), &laptop.digest());
+    assert_eq!(KeyCommitment::received(laptop.digest()), Ok(own));
+
+    for other in [
+        P256Key::new("laptop-1").public(),
+        EdKey::new("laptop-1").public(),
+        Witness::new("laptop-1").prefix(),
+    ] {
+        assert!(
+            matches!(KeyCommitment::new(&other), Err(Refusal::Invalid(_))),
+            "{}",
+            other.code()
+        );
+    }
+    for sent in [laptop.public(), EdKey::new("laptop-1").public()] {
+        let code = sent.code().to_owned();
+        assert!(
+            matches!(KeyCommitment::received(sent), Err(Refusal::Invalid(_))),
+            "{code}"
+        );
+    }
 }
 
 /// The changes of a rotation that links a tablet list that device as linked and nothing else;
@@ -492,7 +515,7 @@ fn a_statement_the_rotation_does_not_anchor_is_not_read() {
             link("tablet"),
             Act::AddRecovery {
                 kind: Recovery::Service,
-                next: service.clone(),
+                next: key("mallory", 0).commitment(),
             },
         ],
     )

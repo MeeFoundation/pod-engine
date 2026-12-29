@@ -198,7 +198,7 @@ fn a_statement_is_read_under_the_limit_its_event_sets() {
     let kel = alice.with_laptop();
     let links: Vec<Act> = (0..30)
         .map(|n| Act::Link {
-            next: key(&format!("extra-{n}"), 1).digest(),
+            next: key(&format!("extra-{n}"), 1).commitment(),
             record_key: record(&format!("extra-{n}")),
         })
         .collect();
@@ -237,7 +237,7 @@ fn a_statement_of_the_largest_size_its_event_allows_is_read() {
     let alice = Alice::new();
     let drafted = draft::incept(&Inception {
         key: key("phone", 0).public(),
-        next: key("phone", 1).digest(),
+        next: key("phone", 1).commitment(),
         record_key: record("phone"),
         recovery: vec![],
         witnesses: prefixes(&alice.tellipod),

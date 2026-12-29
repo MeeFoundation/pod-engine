@@ -14,7 +14,7 @@ use kerita::primitive::{IndexedSignature, Primitive};
 use kerita::state::{Context, KeyState, Verdict as Kerita};
 use kerita::threshold::{Threshold, Weight};
 use pdn_keri::Rule;
-use pdn_keri::draft::{self, Act, Drafted, Signer};
+use pdn_keri::draft::{self, Act, Drafted, KeyCommitment, Signer};
 use pdn_keri::establishment::Establishment;
 use pdn_keri::roles::{Recovery, Role, RoleStatement};
 use pdn_keri::state::{Verdict, fold};
@@ -52,20 +52,20 @@ fn fitted(roles: &[Role]) -> Threshold {
 }
 
 /// The act that commits a party's next key.
-type Commits = fn(Primitive) -> Act;
+type Commits = fn(KeyCommitment) -> Act;
 
-fn link_laptop(next: Primitive) -> Act {
+fn link_laptop(next: KeyCommitment) -> Act {
     Act::Link {
         next,
         record_key: record("laptop"),
     }
 }
 
-fn co_sign(next: Primitive) -> Act {
+fn co_sign(next: KeyCommitment) -> Act {
     Act::SetCoSigner { next }
 }
 
-fn add_service(next: Primitive) -> Act {
+fn add_service(next: KeyCommitment) -> Act {
     Act::AddRecovery {
         kind: Recovery::Service,
         next,
@@ -307,7 +307,7 @@ fn a_sole_device_carries_weight_1() {
         kel.state(),
         &[signer(0, "phone", 1)],
         &[Act::SetCoSigner {
-            next: co_signer.digest(),
+            next: co_signer.commitment(),
         }],
     )
     .unwrap();
@@ -623,7 +623,7 @@ fn a_dropped_record_key_is_never_listed_again() {
     );
 
     let link = |name: &str| Act::Link {
-        next: key(name, 1).digest(),
+        next: key(name, 1).commitment(),
         record_key: record(name),
     };
     // `drafted` with the tablet's record key in the entry its act added, signed by `pair`.
@@ -698,10 +698,11 @@ fn every_current_key_is_an_mldsa65_key() {
         ("the recovery service", add_service, &ed25519),
     ];
     for (party, act, other) in parties {
-        // Rotation 1 commits the party's key at slot 2, after the phone's and the paper's.
+        // Rotation 1 commits the party's key at slot 2, after the phone's and the paper's, by a
+        // digest the party sent: it shows no type, so the drafting takes either key's.
         let committing = |to: &dyn Signs| {
             let mut kel = alice.incepted();
-            let acts = [act(to.digest())];
+            let acts = [act(KeyCommitment::received(to.digest()).unwrap())];
             let drafted = draft::rotate(kel.state(), &[signer(0, "phone", 1)], &acts).unwrap();
             let message = signed(&drafted.event, &[(&key("phone", 1), 0, Some(0))]);
             let message = receipted(message, &kel.witnesses(), &alice.two());
@@ -712,7 +713,7 @@ fn every_current_key_is_an_mldsa65_key() {
             let second = Signer {
                 slot: 2,
                 key: by.public(),
-                next: Some(key("party", 2).digest()),
+                next: Some(key("party", 2).commitment()),
             };
             draft::rotate(kel.state(), &[signer(0, "phone", 2), second], &[])
         };
@@ -806,7 +807,7 @@ fn another_next_key_for_a_device_that_did_not_sign_is_refused() {
             record_key: record("tablet"),
         },
         Act::Link {
-            next: key("watch", 1).digest(),
+            next: key("watch", 1).commitment(),
             record_key: record("watch"),
         },
     ];
