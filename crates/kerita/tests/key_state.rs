@@ -248,6 +248,47 @@ fn a_delegated_aids_interaction_event_needs_no_approval() {
     ));
 }
 
+/// The place of an event is answered without its signatures: rotation 3, unsigned, follows
+/// rotation 2. Denied: it waits before rotation 2 and before the inception, is a duplicate once
+/// accepted, and is refused when its prior digest names another event.
+#[test]
+fn an_events_place_is_answered_without_its_signatures() {
+    let kel = identity().unwrap();
+    let unsigned = Message::new(kel[3].event().clone());
+    let after = |count: usize| {
+        let folded = fold(&kel[..count], &[]).unwrap();
+        KeyState::placed(Some(&folded.0), &unsigned, &folded.1)
+    };
+    assert_eq!(after(3), Ok(()));
+    assert_eq!(after(2), Err(Verdict::AwaitingPrior { sn: 2 }));
+    assert_eq!(after(4), Err(Verdict::Duplicate));
+    assert_eq!(
+        KeyState::placed(None, &unsigned, &[]),
+        Err(Verdict::AwaitingPrior { sn: 0 })
+    );
+
+    let (state, events) = fold(&kel[..3], &[]).unwrap();
+    let elsewhere = Event::build(
+        Ilk::Rotation,
+        Draft {
+            prefix: Some(state.prefix().clone()),
+            sn: 3,
+            prior: Some(events[1].said().clone()),
+            key_threshold: kel[3].event().key_threshold().cloned(),
+            keys: kel[3].event().keys().to_vec(),
+            next_threshold: kel[3].event().next_threshold().cloned(),
+            next_digests: kel[3].event().next_digests().to_vec(),
+            witness_threshold: 2,
+            ..Draft::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        KeyState::placed(Some(&state), &Message::new(elsewhere), &events),
+        Err(Verdict::Refused(Refusal::Invalid(_)))
+    ));
+}
+
 /// What a remote validator asks beyond a witness is answered of the event the key state is after
 /// alone: rotation 3 with its receipts passes and without them waits. Denied: rotation 2, though
 /// it carries receipts of its own.

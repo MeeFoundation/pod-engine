@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 
 use kerita::event::Event;
 use kerita::message::Message;
-use kerita::primitive::Primitive;
 use kerita::state::{Context, KeyState, Validator, receipted};
 
 use crate::establishment::Establishment;
@@ -60,22 +59,27 @@ impl IdentityState {
         accepted: &[Event],
     ) -> Result<Self, Verdict> {
         let message = establishment.message();
+        let event = message.event();
+        let before = state.map(Self::key_state);
+        // The place first: a rule read against another event than the previous one says nothing.
+        KeyState::placed(before, message, accepted).map_err(Verdict::Kerita)?;
+        let passed = rules::check(&Subject {
+            previous: state,
+            event,
+            roles: establishment.roles(),
+        })
+        .map_err(Verdict::Refused)?;
         let context = Context {
             accepted,
             delegator: &[],
             // So that a broken rule is refused whatever receipts the event lacks.
             validator: Validator::Witness,
         };
-        let key_state = KeyState::accept(state.map(Self::key_state), message, context)
-            .map_err(Verdict::Kerita)?;
-        let exposed = exposed(state, message.event(), &key_state)?;
-        let passed = rules::check(&Subject {
-            previous: state,
-            event: message.event(),
-            roles: establishment.roles(),
-            exposed: &exposed,
-        })
-        .map_err(Verdict::Refused)?;
+        let key_state = KeyState::accept(before, message, context).map_err(Verdict::Kerita)?;
+        if let Some(previous) = state {
+            let exposed = exposed(event, &key_state)?;
+            rules::signers(previous, event, &exposed).map_err(Verdict::Refused)?;
+        }
         Ok(Self {
             key_state,
             roles: establishment.roles().clone(),
@@ -153,36 +157,17 @@ fn dropped(state: Option<&IdentityState>) -> BTreeSet<RecordKey> {
 }
 
 /// For each current key of a rotation, the previous next-key slot its signature exposes: a key
-/// that has not signed leaves the rotation waiting, and one under no commitment that signs
-/// refuses it. A committed key whose signature exposes nothing has not signed.
-fn exposed(
-    state: Option<&IdentityState>,
-    event: &Event,
-    key_state: &KeyState,
-) -> Result<Vec<(usize, usize)>, Verdict> {
-    let Some(previous) = state else {
-        return Ok(Vec::new());
-    };
-    let next: BTreeSet<&str> = texts(previous.key_state.next_digests());
-    let committed = |index: usize| {
-        event
-            .keys()
-            .get(index)
-            .and_then(|key| rules::commitment(key).ok())
-            .is_some_and(|digest| next.contains(digest.to_text()))
-    };
-    let slots = key_state
+/// that has not signed leaves the rotation waiting, and one whose signature exposes nothing has
+/// not signed.
+fn exposed(event: &Event, key_state: &KeyState) -> Result<Vec<(usize, usize)>, Verdict> {
+    let slots: Vec<(usize, usize)> = key_state
         .signers()
         .iter()
         .filter_map(|signer| {
-            let index = usize::try_from(signer.index).ok();
-            match (index, signer.exposed.map(usize::try_from)) {
-                (Some(index), Some(Ok(slot))) => Some(Ok((index, slot))),
-                (Some(index), None) if committed(index) => None,
-                _ => Some(Err(Verdict::Refused(Rule::Uncommitted))),
-            }
+            let index = usize::try_from(signer.index).ok()?;
+            Some((index, usize::try_from(signer.exposed?).ok()?))
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect();
     if slots.len() < event.keys().len() {
         return Err(Verdict::Kerita(kerita::state::Verdict::AwaitingSignatures));
     }
@@ -203,14 +188,10 @@ fn previous_receipted(message: &Message, next: &KeyState, previous: &IdentitySta
         )
 }
 
-fn texts(items: &[Primitive]) -> BTreeSet<&str> {
-    items.iter().map(Primitive::to_text).collect()
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 mod tests {
-    use kerita::primitive::IndexedSignature;
+    use kerita::primitive::{IndexedSignature, Primitive};
     use ml_dsa::{Keypair as _, MlDsa65, SigningKey};
 
     use super::*;

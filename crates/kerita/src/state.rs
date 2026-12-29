@@ -105,6 +105,24 @@ impl KeyState {
         message: &Message,
         context: Context<'_>,
     ) -> Result<Self, Verdict> {
+        Self::placed(state, message, context.accepted)?;
+        let next = match state {
+            None => incept(message),
+            Some(state) => state.advance(message),
+        }?;
+        if context.validator == Validator::Remote {
+            next.confirmed(message, context.delegator)?;
+        }
+        Ok(next)
+    }
+
+    /// Whether the event of `message` is the one that follows `state`, or an inception when
+    /// `state` is `None`: what [`Self::accept`] asks first, before any signature is verified.
+    pub fn placed(
+        state: Option<&Self>,
+        message: &Message,
+        accepted: &[Event],
+    ) -> Result<(), Verdict> {
         let event = message.event();
         if event.ilk() == Ilk::Receipt {
             return Err(refused("a receipt is no event of a KEL"));
@@ -117,17 +135,24 @@ impl KeyState {
         if event.ilk().is_inception() && event.sn() != 0 {
             return Err(refused("an inception past sequence number 0"));
         }
-        if let Some(verdict) = position(state, message, context.accepted) {
+        if let Some(verdict) = position(state, message, accepted) {
             return Err(verdict);
         }
-        let next = match state {
-            None => incept(message),
-            Some(state) => state.advance(message),
-        }?;
-        if context.validator == Validator::Remote {
-            next.confirmed(message, context.delegator)?;
+        let Some(state) = state else {
+            return if event.ilk().is_inception() {
+                Ok(())
+            } else {
+                Err(Verdict::AwaitingPrior { sn: 0 })
+            };
+        };
+        // keripy's `transferable`: a non-transferable prefix commits to no next key either.
+        if state.next_digests.is_empty() {
+            return Err(refused("an event of an AID that commits to no next key"));
         }
-        Ok(next)
+        if event.prior() != Some(&state.said) {
+            return Err(refused("a prior digest other than the latest event's SAID"));
+        }
+        Ok(())
     }
 
     /// What a [`Validator::Remote`] asks beyond a [`Validator::Witness`] of the event this key
@@ -213,13 +238,6 @@ impl KeyState {
 
     fn advance(&self, message: &Message) -> Result<Self, Verdict> {
         let event = message.event();
-        // keripy's `transferable`: a non-transferable prefix commits to no next key either.
-        if self.next_digests.is_empty() {
-            return Err(refused("an event of an AID that commits to no next key"));
-        }
-        if event.prior() != Some(&self.said) {
-            return Err(refused("a prior digest other than the latest event's SAID"));
-        }
         match event.ilk() {
             Ilk::Interaction => {
                 if self.establishment_only {
@@ -320,9 +338,6 @@ fn position(state: Option<&KeyState>, message: &Message, accepted: &[Event]) -> 
 
 fn incept(message: &Message) -> Result<KeyState, Verdict> {
     let event = message.event();
-    if !event.ilk().is_inception() {
-        return Err(Verdict::AwaitingPrior { sn: 0 });
-    }
     let establishment_only = event
         .traits()
         .iter()

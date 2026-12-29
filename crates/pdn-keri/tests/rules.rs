@@ -10,7 +10,7 @@ mod support;
 
 use kerita::event::{Draft, Event, Ilk, Seal};
 use kerita::message::Message;
-use kerita::primitive::Primitive;
+use kerita::primitive::{IndexedSignature, Primitive};
 use kerita::state::Verdict as Kerita;
 use kerita::threshold::{Threshold, Weight};
 use pdn_keri::Rule;
@@ -337,8 +337,9 @@ fn a_sole_device_carries_weight_1() {
 
 /// 2 devices that sign at their committed weights are accepted. Refused: a current key at
 /// another weight than its commitment's, and a current key under no commitment beside signers
-/// that meet both thresholds, which `kerita` accepts. A current key that has not signed leaves
-/// the rotation waiting for signatures.
+/// that meet both thresholds, which `kerita` accepts, whether that key has signed or not. A
+/// committed current key that has not signed leaves the rotation waiting for signatures, though
+/// the others meet both thresholds.
 #[test]
 fn the_current_keys_of_a_rotation_are_its_signers() {
     let alice = Alice::new();
@@ -366,8 +367,20 @@ fn the_current_keys_of_a_rotation_are_its_signers() {
     assert_eq!(refused(&kel, &uncommitted), Rule::Uncommitted);
 
     let unsigned_key = Establishment::new(alice.rotation_2_signed(&kel, &event), statement);
+    assert_eq!(refused(&kel, &unsigned_key), Rule::Uncommitted);
+
+    let kel = alice.with_tablet();
+    let signers = [
+        signer(0, "phone", 3),
+        signer(2, "laptop", 2),
+        signer(3, "tablet", 1),
+    ];
+    let drafted = draft::rotate(kel.state(), &signers, &[]).unwrap();
+    let (phone, laptop) = (key("phone", 3), key("laptop", 2));
+    let two: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&laptop, 1, Some(2))];
+    let message = receipted(signed(&drafted.event, two), &kel.witnesses(), &alice.two());
     assert_eq!(
-        kel.ask(&unsigned_key),
+        kel.ask(&drafted.establishment(message)),
         Err(Verdict::Kerita(Kerita::AwaitingSignatures))
     );
 }
@@ -725,6 +738,63 @@ fn a_broken_rule_is_refused_before_any_wait() {
     let waits = Err(Verdict::Kerita(Kerita::AwaitingSignatures));
     assert_eq!(kel.ask(&alone), waits);
     assert_eq!(kel.ask_unreceipted(&alone), waits);
+}
+
+/// An event that breaks a rule is refused under that rule before its signatures are read: with
+/// no signature at all, and with one that does not verify. Paired: the event that keeps the
+/// rules, given the same way, gets `kerita`'s refusal of an unsigned event.
+#[test]
+fn a_broken_rule_is_refused_before_any_signature_is_read() {
+    let alice = Alice::new();
+    let kel = alice.with_laptop();
+    let (event, statement) = unsigned(&kel, |_, _| {});
+    let (lowered, lowered_statement) = unsigned(&kel, |d, _| {
+        d.next_threshold = Some(weights(&[HALF, HALF, HALF, HALF]));
+    });
+    let unread = |event: &Event| {
+        let phone = key("phone", 2).public();
+        let raw = key("mallory", 0).sign(event.text().as_bytes());
+        let forged = IndexedSignature::new(&phone, 0, Some(0), &raw).unwrap();
+        let bare = Message::new(event.clone());
+        [bare.clone(), bare.with_signature(forged)]
+    };
+    for message in unread(&lowered) {
+        let breaking = Establishment::new(message, lowered_statement.clone());
+        assert_eq!(refused(&kel, &breaking), Rule::Weight);
+    }
+    for message in unread(&event) {
+        let keeping = Establishment::new(message, statement.clone());
+        assert!(matches!(
+            kel.ask(&keeping),
+            Err(Verdict::Kerita(Kerita::Refused(_)))
+        ));
+    }
+}
+
+/// An event is asked for its place before the rules, which read it against the previous event:
+/// rotation 1 given again after rotation 2 is a duplicate, and a rival of it at its position
+/// likely duplicitous, though the state after rotation 2 commits to none of their current keys.
+/// Paired: the rival that follows rotation 2 is refused under that rule.
+#[test]
+fn an_event_gets_its_place_before_the_rules() {
+    let alice = Alice::new();
+    let kel = alice.with_tablet();
+    let again = &kel.establishments[1];
+    assert_eq!(kel.ask(again), Err(Verdict::Kerita(Kerita::Duplicate)));
+
+    let rival = |sn: u128, prior: &Event| {
+        let event = changed(again.message().event(), |d| {
+            d.sn = sn;
+            d.prior = Some(prior.said().clone());
+            d.keys = vec![key("mallory", 0).public()];
+        });
+        Establishment::new(Message::new(event), again.roles().clone())
+    };
+    assert!(matches!(
+        kel.ask(&rival(1, &kel.events[0])),
+        Err(Verdict::Kerita(Kerita::LikelyDuplicitous { .. }))
+    ));
+    assert_eq!(refused(&kel, &rival(3, &kel.events[2])), Rule::Uncommitted);
 }
 
 /// A stored KEL folds to the state it was accepted into, twice alike; a rotation given before

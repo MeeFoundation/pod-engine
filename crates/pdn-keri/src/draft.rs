@@ -145,7 +145,7 @@ pub fn incept(inception: &Inception) -> Result<Drafted, Refused> {
             ..Draft::default()
         },
     )?;
-    passing(None, event, roles, &[])
+    passing(None, event, roles)
 }
 
 /// A rotation that follows `previous`, signed by `signers` and carrying `acts`.
@@ -201,8 +201,7 @@ pub fn rotate(
             ..Draft::default()
         },
     )?;
-    let exposed: Vec<(usize, usize)> = signers.iter().map(|s| s.slot).enumerate().collect();
-    passing(Some(previous), event, roles, &exposed)
+    passing(Some(previous), event, roles)
 }
 
 /// `message` with a witness's receipt attached: an indexed signature where the list the event
@@ -431,17 +430,17 @@ fn committed(
     ))
 }
 
+/// `rules::signers` has nothing to refuse here: a rotation copies each signer's weight from the
+/// commitment.
 fn passing(
     previous: Option<&IdentityState>,
     event: Event,
     roles: RoleStatement,
-    exposed: &[(usize, usize)],
 ) -> Result<Drafted, Refused> {
     rules::check(&Subject {
         previous,
         event: &event,
         roles: &roles,
-        exposed,
     })
     .map_err(Refused::Rule)?;
     Ok(Drafted { event, roles })

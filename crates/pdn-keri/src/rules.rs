@@ -67,13 +67,11 @@ pub enum Rule {
     Size,
 }
 
-/// What the rules read: the event, its role statement, the previous state, and for each current
-/// key that signs the previous next-key slot it exposes.
+/// What the rules read before any signature is verified.
 pub(crate) struct Subject<'a> {
     pub previous: Option<&'a IdentityState>,
     pub event: &'a Event,
     pub roles: &'a RoleStatement,
-    pub exposed: &'a [(usize, usize)],
 }
 
 /// What an event that passes leaves for the next one; `dropped` holds its own drops alone.
@@ -82,12 +80,14 @@ pub(crate) struct Passed {
     pub size: usize,
 }
 
+/// Every rule but [`signers`], which reads the signatures: a caller asks this one first, since
+/// it costs no verification.
 pub(crate) fn check(subject: &Subject<'_>) -> Result<Passed, Rule> {
     shape(subject)?;
     key_types(subject.event)?;
     statement(subject.event, subject.roles)?;
     weights(subject.event, subject.roles)?;
-    signers(subject)?;
+    committed(subject)?;
     carried(subject)?;
     let dropped = devices(subject.previous, subject.roles)?;
     let previous = subject
@@ -225,19 +225,40 @@ fn weights(event: &Event, roles: &RoleStatement) -> Result<(), Rule> {
     if fits { Ok(()) } else { Err(Rule::Weight) }
 }
 
-/// Each signer's key carries the weight the previous event committed at the digest it exposes.
-fn signers(subject: &Subject<'_>) -> Result<(), Rule> {
+/// Every current key of a rotation is under a commitment of the previous event.
+fn committed(subject: &Subject<'_>) -> Result<(), Rule> {
     let Some(previous) = subject.previous else {
         return Ok(());
     };
-    let current = clause(subject.event.key_threshold())?;
+    let next: BTreeSet<&str> = previous
+        .key_state()
+        .next_digests()
+        .iter()
+        .map(Primitive::to_text)
+        .collect();
+    let held = subject
+        .event
+        .keys()
+        .iter()
+        .all(|key| commitment(key).is_ok_and(|digest| next.contains(digest.to_text())));
+    if held { Ok(()) } else { Err(Rule::Uncommitted) }
+}
+
+/// Each current key of a rotation carries the weight the previous event committed at the digest
+/// its signature exposes; `exposed` holds, for each key, the slot of that digest.
+pub(crate) fn signers(
+    previous: &IdentityState,
+    event: &Event,
+    exposed: &[(usize, usize)],
+) -> Result<(), Rule> {
+    let current = clause(event.key_threshold())?;
     let committed = clause(Some(previous.key_state().next_threshold()))?;
-    subject.exposed.iter().try_for_each(|&(index, slot)| {
-        match (current.get(index), committed.get(slot)) {
+    exposed.iter().try_for_each(
+        |&(index, slot)| match (current.get(index), committed.get(slot)) {
             (Some(now), Some(was)) if now == was => Ok(()),
             _ => Err(Rule::CurrentWeight),
-        }
-    })
+        },
+    )
 }
 
 /// A next-key digest the previous event also holds keeps the role it had there.
