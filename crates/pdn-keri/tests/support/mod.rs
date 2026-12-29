@@ -17,9 +17,9 @@ use pdn_keri::roles::{RecordKey, Recovery};
 use pdn_keri::state::{IdentityState, Verdict};
 
 pub const LIMITS: Limits = Limits {
-    body: 4_096,
+    body: 8_192,
     list: 4_096,
-    attachments: 8_192,
+    attachments: 16_384,
 };
 
 /// A key that signs an event: its public key as the event lists it, and its signature.
@@ -32,7 +32,7 @@ pub trait Signs {
     }
 }
 
-/// An ML-DSA-65 key, as a device holds.
+/// An ML-DSA-65 key, as every party of a key set holds.
 pub struct Key(SigningKey<MlDsa65>);
 
 impl Key {
@@ -53,7 +53,7 @@ impl Signs for Key {
     }
 }
 
-/// A P-256 key, which no device's entry takes.
+/// A P-256 key, which no key set and no record takes.
 pub struct P256Key(p256::ecdsa::SigningKey);
 
 impl P256Key {
@@ -80,7 +80,7 @@ impl Signs for P256Key {
     }
 }
 
-/// An Ed25519 key in a key set.
+/// An Ed25519 key, which no key set takes.
 pub struct EdKey(ed25519_dalek::SigningKey);
 
 impl EdKey {
@@ -91,9 +91,16 @@ impl EdKey {
     }
 }
 
+impl EdKey {
+    /// The key under `code`: `D` transferable, `B` not.
+    pub fn coded(&self, code: &str) -> Primitive {
+        Primitive::new(code, self.0.verifying_key().as_bytes()).unwrap()
+    }
+}
+
 impl Signs for EdKey {
     fn public(&self) -> Primitive {
-        Primitive::new("D", self.0.verifying_key().as_bytes()).unwrap()
+        self.coded("D")
     }
 
     fn sign(&self, text: &[u8]) -> Vec<u8> {
@@ -101,26 +108,25 @@ impl Signs for EdKey {
     }
 }
 
-pub struct Witness(ed25519_dalek::SigningKey);
+/// A witness, its AID its ML-DSA-65 key.
+pub struct Witness(Key);
 
 impl Witness {
     pub fn new(name: &str) -> Self {
-        Self(ed25519_dalek::SigningKey::from_bytes(
-            blake3::hash(name.as_bytes()).as_bytes(),
-        ))
+        Self(Key::new(name))
     }
 
     pub fn prefix(&self) -> Primitive {
-        self.coded("B")
+        self.coded("2AAD")
     }
 
-    /// The witness's key under `code`: `B` non-transferable, `D` transferable.
+    /// The witness's key under `code`: `2AAD` non-transferable, `2AAE` transferable.
     pub fn coded(&self, code: &str) -> Primitive {
-        Primitive::new(code, self.0.verifying_key().as_bytes()).unwrap()
+        Primitive::new(code, self.0.public().raw()).unwrap()
     }
 
     pub fn sign(&self, event: &Event) -> Primitive {
-        Primitive::new("0B", &self.0.sign(event.text().as_bytes()).to_bytes()).unwrap()
+        Primitive::new("1AAV", &self.0.sign(event.text().as_bytes())).unwrap()
     }
 }
 

@@ -4,9 +4,10 @@
 //! witness's receipt as a couple — with the steps keripy must hold back; a delegation an
 //! establishment-only delegator approves with rotations; then one KEL for each rule of the key
 //! state that refuses an event, the refused event beside one keripy accepts; one KEL for each
-//! deviation from keripy the conformance spec lists, the deviating event last; and an identity
-//! that moves from a P-256 key to ML-DSA-65 keys. Seeds are fixed and signing is deterministic,
-//! ECDSA's and ML-DSA's too, so the bytes are the same on every run.
+//! deviation from keripy the conformance spec lists, the deviating event last; an identity that
+//! moves from a P-256 key to ML-DSA-65 keys; and one whose keys and witnesses are ML-DSA-65 keys
+//! alone. Seeds are fixed and signing is deterministic, ECDSA's and ML-DSA's too, so the bytes
+//! are the same on every run.
 // Each test binary uses part of this module.
 #![allow(dead_code)]
 
@@ -81,7 +82,8 @@ impl Key {
         })
     }
 
-    /// The key under `code`: a P-256 key is `1AAJ` transferable, `1AAI` not.
+    /// The key under `code`: a P-256 key is `1AAJ` transferable, `1AAI` not, an ML-DSA-65 one
+    /// `2AAE` and `2AAD`.
     fn coded(&self, code: &str) -> Result<Primitive, Refusal> {
         match self {
             Self::P256(key) => {
@@ -1399,6 +1401,54 @@ fn post_quantum() -> Result<Case, Refusal> {
     })
 }
 
+/// An identity on ML-DSA-65 keys under 2 of 3 witnesses whose AIDs are ML-DSA-65 keys: its
+/// inception with one receipt waits, and with 2 is accepted. Rotation 1 cuts witness 0 and adds
+/// witness 3: the cut witness's receipt alone, a couple, leaves it waiting, and the receipts of 2
+/// witnesses of the list it sets beside that couple have it accepted.
+fn post_quantum_witnesses() -> Result<Case, Refusal> {
+    let keys: Vec<Key> = (0..3)
+        .map(|n| Key::mldsa65(&format!("post-quantum-witnessed-{n}")))
+        .collect();
+    let witnesses: Vec<Key> = (0..4)
+        .map(|n| Key::mldsa65(&format!("post-quantum-witness-{n}")))
+        .collect();
+    let aid = |n: usize| at(&witnesses, n)?.coded("2AAD");
+    let receipt = |message: Message, n: usize, index: u32| {
+        let raw = at(&witnesses, n)?.sign(message.event().text())?;
+        let receipt = IndexedSignature::new(&aid(n)?, index, Some(index), &raw)?;
+        Ok::<_, Refusal>(message.witnessed(receipt))
+    };
+    let listed = vec![aid(0)?, aid(1)?, aid(2)?];
+    let icp = incepted(at(&keys, 0)?, at(&keys, 1)?, |d| Draft {
+        witness_threshold: 2,
+        witnesses: listed,
+        traits: vec!["EO".to_owned()],
+        ..d
+    })?;
+    let (cuts, adds) = (vec![aid(0)?], vec![aid(3)?]);
+    let rot1 = rotated(Ilk::Rotation, &icp, at(&keys, 1)?, at(&keys, 2)?, |d| {
+        Draft {
+            witness_threshold: 2,
+            cuts,
+            adds,
+            ..d
+        }
+    })?;
+    let one = receipt(signed(&icp, &[(at(&keys, 0)?, 0, Some(0))])?, 0, 0)?;
+    let couple = Primitive::new("1AAV", &at(&witnesses, 0)?.sign(rot1.text())?)?;
+    let cut = signed(&rot1, &[(at(&keys, 1)?, 0, Some(0))])?.receipted(aid(0)?, couple);
+    Ok(Case {
+        name: "post-quantum-witnesses",
+        why: None,
+        steps: built(vec![
+            one.clone(),
+            receipt(one, 1, 1)?,
+            cut.clone(),
+            receipt(receipt(cut, 1, 0)?, 3, 2)?,
+        ]),
+    })
+}
+
 pub fn cases() -> Result<Vec<Case>, Refusal> {
     Ok(vec![
         identity()?,
@@ -1424,5 +1474,6 @@ pub fn cases() -> Result<Vec<Case>, Refusal> {
         witness_threshold_first()?,
         inception_past_zero()?,
         post_quantum()?,
+        post_quantum_witnesses()?,
     ])
 }

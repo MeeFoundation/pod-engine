@@ -143,7 +143,7 @@ impl IndexedSignature {
         let (same, current, two) = match key.code() {
             "D" | "B" => ("A", "B", "2A"),
             "1AAJ" | "1AAI" => ("E", "F", "2E"),
-            "2AAE" => ("0G", "0H", "3G"),
+            "2AAE" | "2AAD" => ("0G", "0H", "3G"),
             other => return Err(Refusal::Unsupported(other.to_owned())),
         };
         let code = match ondex {

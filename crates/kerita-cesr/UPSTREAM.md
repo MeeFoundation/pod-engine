@@ -27,6 +27,6 @@ Every change to the fork after it was taken, so that a later look at upstream ca
 
 ### ML-DSA-65
 
-- The code tables gain keripy's codes that upstream lacks: the transferable key `2AAE`, the plain signature `1AAV` and the indexed signatures `0G`, `0H`, `3G` and `3H` (`core/matter/code/`, `core/indexer/code.rs`). `2AAD`, the non-transferable key, stays out, so no witness has such a key.
+- The code tables gain keripy's codes that upstream lacks: the transferable key `2AAE`, the non-transferable key `2AAD`, the plain signature `1AAV` and the indexed signatures `0G`, `0H`, `3G` and `3H` (`core/matter/code/`, `core/indexer/code.rs`).
 - `core/matter/sizage.rs` counts a fixed code's characters in a `u16`: a key takes 2,608 and a signature 4,416.
 - `crypto/verify.rs` verifies ML-DSA-65 with `ml-dsa` 0.1 through a function of its own, `verify_mldsa65`; upstream's `Algorithm` trait and its generic `verify` do not take it.

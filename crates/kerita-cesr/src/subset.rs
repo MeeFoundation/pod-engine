@@ -4,7 +4,7 @@
 /// Keys, the digest and the plain signatures of the subset, then the codes a native body is built
 /// from: numbers, tags and Base64 strings, the last carrying weighted thresholds.
 pub(crate) const PRIMITIVES: &[&str] = &[
-    "D", "B", "1AAJ", "1AAI", "2AAE", //
+    "D", "B", "1AAJ", "1AAI", "2AAE", "2AAD", //
     "E",    //
     "0B", "0I", "1AAV", //
     "M", "0H", "R", "N", "S", "T", "0A", "U", //

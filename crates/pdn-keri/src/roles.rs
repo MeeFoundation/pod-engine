@@ -12,8 +12,8 @@ const GROUP: &str = "-J";
 const SAID_LENGTH: usize = 44;
 const DUMMY: &str = "############################################";
 const DEVICE_ID_CONTEXT: &str = "pdn/device-id/v1";
-/// The code of a device's keys, in the key set and for records: ML-DSA-65, transferable.
-pub(crate) const DEVICE_KEY: &str = "2AAE";
+/// The code of every key of a key set and of a device's record key: ML-DSA-65, transferable.
+pub(crate) const ML_DSA_65: &str = "2AAE";
 
 /// A device's record key: an ML-DSA-65 key under `2AAE`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,7 +21,7 @@ pub struct RecordKey(String);
 
 impl RecordKey {
     pub fn new(key: &Primitive) -> Result<Self, Refusal> {
-        if key.code() == DEVICE_KEY {
+        if key.code() == ML_DSA_65 {
             Ok(Self(key.to_text().to_owned()))
         } else {
             Err(Refusal::Invalid(format!(

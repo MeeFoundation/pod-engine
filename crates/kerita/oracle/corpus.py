@@ -16,13 +16,16 @@ PIN = os.environ["KERIPY_PIN"]
 # Keys, the digest and signatures of the subset, then the structural codes a
 # native body is built from: numbers, tags, Base64 strings for weights.
 MATTER = {
-    "D", "B", "1AAJ", "1AAI", "2AAE",
+    "D", "B", "1AAJ", "1AAI", "2AAE", "2AAD",
     "E",
     "0B", "0I", "1AAV",
     "M", "0H", "R", "N", "S", "T", "0A", "U",
     "0J", "0K", "X", "1AAF", "0L", "0M", "Y", "1AAN", "0N", "0O", "Z",
     "4A", "5A", "6A", "7AAA", "8AAA", "9AAA",
 }
+# Keys the crate reads in a list alone, a witness's AID among them: keripy reads an AID of a
+# controller under one and cannot store it, its 2,608 characters being past its database's keys.
+KEYS_ALONE = {"2AAE", "2AAD"}
 INDEXER = {"A", "B", "E", "F", "0G", "0H", "2A", "2B", "2E", "2F", "3G", "3H"}
 COUNTER = {
     "-B", "--B", "-C", "--C", "-F", "--F", "-J", "--J", "-K", "--K", "-L", "--L",

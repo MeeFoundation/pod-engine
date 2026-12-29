@@ -7,7 +7,7 @@ use kerita::event::{Event, Seal};
 use kerita::primitive::{Primitive, Refusal};
 use kerita::threshold::{Threshold, Weight};
 
-use crate::roles::{DEVICE_KEY, RecordKey, Role, RoleStatement};
+use crate::roles::{ML_DSA_65, RecordKey, Role, RoleStatement};
 use crate::state::IdentityState;
 
 /// The bytes a KEL's events and role statements sum to at most.
@@ -15,7 +15,8 @@ pub const SIZE_LIMIT: usize = 67_108_864;
 /// The devices a role statement lists at most (ADR-0017 DR-6).
 pub const DEVICES: usize = 32;
 const WITNESSES: usize = 3;
-const NON_TRANSFERABLE: [&str; 2] = ["B", "1AAI"];
+/// The code of a witness's AID: its ML-DSA-65 key, non-transferable.
+const WITNESS: &str = "2AAD";
 const ESTABLISHMENT_ONLY: &str = "EO";
 
 /// The rule an establishment event is refused under.
@@ -53,14 +54,14 @@ pub enum Rule {
     RecordKeyTwice,
     #[error("a record key that a rotation dropped")]
     RecordKeyDropped,
-    #[error("a device's key of another type than ML-DSA-65")]
-    DeviceKeyType,
+    #[error("a current key of another type than ML-DSA-65")]
+    KeyType,
     #[error("fewer than 3 witnesses")]
     Witnesses,
     #[error("a witness threshold other than a majority")]
     WitnessThreshold,
-    #[error("a witness under a transferable code")]
-    TransferableWitness,
+    #[error("a witness under another code than a non-transferable ML-DSA-65 key's")]
+    WitnessKeyType,
     #[error("over the size limit")]
     Size,
 }
@@ -82,6 +83,7 @@ pub(crate) struct Passed {
 
 pub(crate) fn check(subject: &Subject<'_>) -> Result<Passed, Rule> {
     shape(subject)?;
+    key_types(subject.event)?;
     statement(subject.event, subject.roles)?;
     weights(subject.event, subject.roles)?;
     signers(subject)?;
@@ -175,14 +177,18 @@ fn shape(subject: &Subject<'_>) -> Result<(), Rule> {
     if event.prefix() != event.said() {
         return Err(Rule::NotSelfAddressing);
     }
-    let key = match (event.keys(), clause(event.key_threshold())?) {
-        ([key], [weight]) if is(*weight, (1, 1)) => key,
-        _ => return Err(Rule::InceptionKeys),
-    };
-    if key.code() == DEVICE_KEY {
+    match (event.keys(), clause(event.key_threshold())?) {
+        ([_], [weight]) if is(*weight, (1, 1)) => Ok(()),
+        _ => Err(Rule::InceptionKeys),
+    }
+}
+
+/// Every current key is an ML-DSA-65 key, whatever role its commitment has.
+fn key_types(event: &Event) -> Result<(), Rule> {
+    if event.keys().iter().all(|k| k.code() == ML_DSA_65) {
         Ok(())
     } else {
-        Err(Rule::DeviceKeyType)
+        Err(Rule::KeyType)
     }
 }
 
@@ -217,8 +223,7 @@ fn weights(event: &Event, roles: &RoleStatement) -> Result<(), Rule> {
     if fits { Ok(()) } else { Err(Rule::Weight) }
 }
 
-/// Each signer's key carries the weight the previous event committed at the digest it exposes,
-/// and a device's key is an ML-DSA-65 key.
+/// Each signer's key carries the weight the previous event committed at the digest it exposes.
 fn signers(subject: &Subject<'_>) -> Result<(), Rule> {
     let Some(previous) = subject.previous else {
         return Ok(());
@@ -227,19 +232,9 @@ fn signers(subject: &Subject<'_>) -> Result<(), Rule> {
     let committed = clause(Some(previous.key_state().next_threshold()))?;
     subject.exposed.iter().try_for_each(|&(index, slot)| {
         match (current.get(index), committed.get(slot)) {
-            (Some(now), Some(was)) if now == was => {}
-            _ => return Err(Rule::CurrentWeight),
+            (Some(now), Some(was)) if now == was => Ok(()),
+            _ => Err(Rule::CurrentWeight),
         }
-        let device = matches!(previous.roles().roles().get(slot), Some(Role::Device(_)));
-        let mldsa = subject
-            .event
-            .keys()
-            .get(index)
-            .is_some_and(|k| k.code() == DEVICE_KEY);
-        if device && !mldsa {
-            return Err(Rule::DeviceKeyType);
-        }
-        Ok(())
     })
 }
 
@@ -308,8 +303,8 @@ fn witnesses(list: &[Primitive], threshold: Option<u128>) -> Result<(), Rule> {
     if list.len() < WITNESSES {
         return Err(Rule::Witnesses);
     }
-    if !list.iter().all(|w| NON_TRANSFERABLE.contains(&w.code())) {
-        return Err(Rule::TransferableWitness);
+    if !list.iter().all(|w| w.code() == WITNESS) {
+        return Err(Rule::WitnessKeyType);
     }
     if threshold == Some(majority(list.len())) {
         Ok(())

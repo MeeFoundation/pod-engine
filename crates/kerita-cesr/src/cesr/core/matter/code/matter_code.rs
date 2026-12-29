@@ -235,6 +235,9 @@ pub enum MatterCode {
     /// ML-DSA-65 signature (`1AAV`).
     #[strum(serialize = "1AAV")]
     MLDSA65Sig,
+    /// ML-DSA-65 verification key, non-transferable basic derivation (`2AAD`).
+    #[strum(serialize = "2AAD")]
+    MLDSA65N,
     /// ML-DSA-65 verification key, basic derivation (`2AAE`).
     #[strum(serialize = "2AAE")]
     MLDSA65,
@@ -638,6 +641,7 @@ impl MatterCode {
                 | Self::Ed448Sig
                 | Self::ECDSA256r1N
                 | Self::ECDSA256r1
+                | Self::MLDSA65N
                 | Self::MLDSA65
         )
     }
@@ -649,7 +653,7 @@ impl MatterCode {
     pub const fn is_non_transferable(&self) -> bool {
         matches!(
             self,
-            Self::Ed25519N | Self::ECDSA256k1N | Self::Ed448N | Self::ECDSA256r1N
+            Self::Ed25519N | Self::ECDSA256k1N | Self::Ed448N | Self::ECDSA256r1N | Self::MLDSA65N
         )
     }
 
@@ -668,6 +672,7 @@ impl MatterCode {
                 | Self::Ed448
                 | Self::ECDSA256r1N
                 | Self::ECDSA256r1
+                | Self::MLDSA65N
                 | Self::MLDSA65
         )
     }
@@ -730,7 +735,7 @@ impl MatterCode {
             Self::Ed448N | Self::Ed448 => Sizage::new(4, 0, 0, SizeType::Fixed(80), 0),
             Self::Ed448Sig => Sizage::new(4, 0, 0, SizeType::Fixed(156), 0),
             Self::MLDSA65Sig => Sizage::new(4, 0, 0, SizeType::Fixed(4416), 0),
-            Self::MLDSA65 => Sizage::new(4, 0, 0, SizeType::Fixed(2608), 1),
+            Self::MLDSA65N | Self::MLDSA65 => Sizage::new(4, 0, 0, SizeType::Fixed(2608), 1),
             Self::Tag4 => Sizage::new(4, 4, 0, SizeType::Fixed(8), 0),
             Self::DateTime => Sizage::new(4, 0, 0, SizeType::Fixed(36), 0),
             Self::X25519CipherSalt => Sizage::new(4, 0, 0, SizeType::Fixed(100), 0),
@@ -992,6 +997,7 @@ mod tests {
     #[case("1AAD_payload", Ok(MatterCode::Ed448))]
     #[case("1AAE_payload", Ok(MatterCode::Ed448Sig))]
     #[case("1AAV_payload", Ok(MatterCode::MLDSA65Sig))]
+    #[case("2AAD_payload", Ok(MatterCode::MLDSA65N))]
     #[case("2AAE_payload", Ok(MatterCode::MLDSA65))]
     #[case("1AAF_payload", Ok(MatterCode::Tag4))]
     #[case("1AAG_payload", Ok(MatterCode::DateTime))]
@@ -1118,6 +1124,7 @@ mod tests {
     #[case(with_payload!(&[0xD4, 0x00, 0x03]), Ok(MatterCode::Ed448))]
     #[case(with_payload!(&[0xD4, 0x00, 0x04]), Ok(MatterCode::Ed448Sig))]
     #[case(with_payload!(&[0xD4, 0x00, 0x15]), Ok(MatterCode::MLDSA65Sig))]
+    #[case(with_payload!(&[0xD8, 0x00, 0x03]), Ok(MatterCode::MLDSA65N))]
     #[case(with_payload!(&[0xD8, 0x00, 0x04]), Ok(MatterCode::MLDSA65))]
     #[case(with_payload!(&[0xD4, 0x00, 0x05]), Ok(MatterCode::Tag4))]
     #[case(with_payload!(&[0xD4, 0x00, 0x06]), Ok(MatterCode::DateTime))]
@@ -1244,6 +1251,7 @@ mod tests {
     #[case(MatterCode::Ed25519Sig, Ok(64))] // ((88 - 2) * 3 / 4) - 0 = 64
     #[case(MatterCode::Ed448Sig, Ok(114))] // ((156 - 4) * 3 / 4) - 0 = 114
     #[case(MatterCode::MLDSA65Sig, Ok(3309))] // ((4416 - 4) * 3 / 4) - 0 = 3309
+    #[case(MatterCode::MLDSA65N, Ok(1952))] // ((2608 - 4) * 3 / 4) - 1 = 1952
     #[case(MatterCode::MLDSA65, Ok(1952))] // ((2608 - 4) * 3 / 4) - 1 = 1952
     #[case(MatterCode::Label1, Ok(1))] // ((4 - 1) * 3 / 4) - 1 = 1
     #[case(
@@ -1323,6 +1331,7 @@ mod tests {
     #[case(MatterCode::Ed448, 4, 0, 0, Some(80_u16), 0)]
     #[case(MatterCode::Ed448Sig, 4, 0, 0, Some(156_u16), 0)]
     #[case(MatterCode::MLDSA65Sig, 4, 0, 0, Some(4416_u16), 0)]
+    #[case(MatterCode::MLDSA65N, 4, 0, 0, Some(2608_u16), 1)]
     #[case(MatterCode::MLDSA65, 4, 0, 0, Some(2608_u16), 1)]
     #[case(MatterCode::DateTime, 4, 0, 0, Some(36_u16), 0)]
     #[case(MatterCode::X25519CipherSalt, 4, 0, 0, Some(100_u16), 0)]

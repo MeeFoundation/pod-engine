@@ -51,6 +51,27 @@ fn fitted(roles: &[Role]) -> Threshold {
     weights(&fractions)
 }
 
+/// The act that commits a party's next key.
+type Commits = fn(Primitive) -> Act;
+
+fn link_laptop(next: Primitive) -> Act {
+    Act::Link {
+        next,
+        record_key: record("laptop"),
+    }
+}
+
+fn co_sign(next: Primitive) -> Act {
+    Act::SetCoSigner { next }
+}
+
+fn add_service(next: Primitive) -> Act {
+    Act::AddRecovery {
+        kind: Recovery::Service,
+        next,
+    }
+}
+
 /// A form of rotation 2 — next keys phone key 3, the paper, laptop key 2 and tablet key 1 —
 /// with `change` applied to its fields and its roles, anchoring the changed role statement,
 /// signed by the phone and the laptop and receipted by 2 witnesses.
@@ -139,9 +160,11 @@ fn an_inception_is_establishment_only_with_one_key() {
     });
     assert_eq!(refused(&kel, &two), Rule::InceptionKeys);
 
-    // `kerita` takes a basic prefix under the count 1 alone.
-    let basic = inception(&alice, Ilk::Inception, one, |d| {
-        d.prefix = Some(phone.public());
+    // `kerita` takes a basic prefix under the count 1 alone, and no ML-DSA-65 key as an AID.
+    let ed25519 = EdKey::new("phone-0");
+    let basic = inception(&alice, Ilk::Inception, &[(&ed25519, 0, None)], |d| {
+        d.prefix = Some(ed25519.public());
+        d.keys = vec![ed25519.public()];
         d.key_threshold = Some(Threshold::Count(1));
     });
     assert_eq!(refused(&kel, &basic), Rule::NotSelfAddressing);
@@ -550,90 +573,77 @@ fn a_dropped_record_key_is_never_listed_again() {
     assert!(kel.ask(&lamp.establishment(message)).is_ok());
 }
 
-/// An Ed25519 key that signs for the paper is accepted: the rule names devices. Refused: a P-256
-/// key as the inception's current key, and a P-256 key that exposes a device's digest, by the
-/// validator, where `kerita` accepts it, and by the drafting.
+/// A rotation signed by the phone and a device, an external co-signer or the recovery service is
+/// accepted when both keys are ML-DSA-65 keys. Refused, by the validator, where `kerita` accepts
+/// the event, and by the drafting: the same rotation with a P-256 key of the device or of the
+/// co-signer, and with an Ed25519 key of the service. Refused too: an inception by a P-256 key.
 #[test]
-fn a_devices_key_is_an_mldsa65_key() {
+fn every_current_key_is_an_mldsa65_key() {
     let alice = Alice::new();
     let phone = P256Key::new("phone-p256-0");
     let p256_inception = inception(&alice, Ilk::Inception, &[(&phone, 0, None)], |d| {
         d.keys = vec![phone.public()];
     });
-    assert_eq!(refused(&Kel::new(), &p256_inception), Rule::DeviceKeyType);
+    assert_eq!(refused(&Kel::new(), &p256_inception), Rule::KeyType);
 
-    let p256 = P256Key::new("laptop-1");
-    let mut kel = alice.incepted();
-    let linking = draft::rotate(
-        kel.state(),
-        &[signer(0, "phone", 1)],
-        &[Act::Link {
-            next: p256.digest(),
-            record_key: record("laptop"),
-        }],
-    )
-    .unwrap();
-    let phone = key("phone", 1);
-    let message = signed(&linking.event, &[(&phone, 0, Some(0))]);
-    kel.accept(linking.establishment(receipted(message, &kel.witnesses(), &alice.two())));
-
-    let signers = [
-        signer(0, "phone", 2),
-        Signer {
-            slot: 2,
-            key: p256.public(),
-            next: Some(key("laptop", 2).digest()),
-        },
+    let mldsa = key("party", 1);
+    let (p256, ed25519) = (P256Key::new("party-1"), EdKey::new("party-1"));
+    let parties: [(&str, Commits, &dyn Signs); 3] = [
+        ("a device", link_laptop, &p256),
+        ("a co-signer", co_sign, &p256),
+        ("the recovery service", add_service, &ed25519),
     ];
-    assert_eq!(
-        draft::rotate(kel.state(), &signers, &[]),
-        Err(draft::Refused::Rule(Rule::DeviceKeyType))
-    );
-    // Rotation 2 of the KEL whose laptop key is an ML-DSA-65 key, moved onto this KEL.
-    let other = alice.with_laptop();
-    let event = changed(&Alice::rotation_2(&other).event, |draft| {
-        draft.prior = Some(kel.state().key_state().said().clone());
-        draft.keys[1] = p256.public();
-    });
-    let phone = key("phone", 2);
-    let pair: &[(&dyn Signs, u32, Option<u32>)] = &[(&phone, 0, Some(0)), (&p256, 1, Some(2))];
-    let message = receipted(signed(&event, pair), &kel.witnesses(), &alice.two());
-    let rotation = Establishment::new(message, Alice::rotation_2(&other).roles);
-    assert_eq!(refused(&kel, &rotation), Rule::DeviceKeyType);
+    for (party, act, other) in parties {
+        // Rotation 1 commits the party's key at slot 2, after the phone's and the paper's.
+        let committing = |to: &dyn Signs| {
+            let mut kel = alice.incepted();
+            let acts = [act(to.digest())];
+            let drafted = draft::rotate(kel.state(), &[signer(0, "phone", 1)], &acts).unwrap();
+            let message = signed(&drafted.event, &[(&key("phone", 1), 0, Some(0))]);
+            let message = receipted(message, &kel.witnesses(), &alice.two());
+            kel.accept(drafted.establishment(message));
+            kel
+        };
+        let drafted = |kel: &Kel, by: &dyn Signs| {
+            let second = Signer {
+                slot: 2,
+                key: by.public(),
+                next: Some(key("party", 2).digest()),
+            };
+            draft::rotate(kel.state(), &[signer(0, "phone", 2), second], &[])
+        };
+        let given = |kel: &Kel, event: &Event, roles: &RoleStatement, by: &dyn Signs| {
+            let phone = key("phone", 2);
+            let message = signed(event, &[(&phone, 0, Some(0)), (by, 1, Some(2))]);
+            let message = receipted(message, &kel.witnesses(), &alice.two());
+            Establishment::new(message, roles.clone())
+        };
 
-    // A paper whose key is an Ed25519 key signs a recovery rotation.
-    let paper = EdKey::new("paper-0");
-    let incepted = draft::incept(&draft::Inception {
-        key: key("phone", 0).public(),
-        next: key("phone", 1).digest(),
-        record_key: record("phone"),
-        recovery: vec![(Recovery::Paper, paper.digest())],
-        witnesses: support::prefixes(&alice.tellipod),
-    })
-    .unwrap();
-    let phone = key("phone", 0);
-    let message = signed(&incepted.event, &[(&phone, 0, None)]);
-    let mut kel = Kel::new();
-    kel.accept(incepted.establishment(receipted(message, &[], &alice.two())));
-    let recovery = draft::rotate(
-        kel.state(),
-        &[Signer {
-            slot: 1,
-            key: paper.public(),
-            next: Some(key("paper", 1).digest()),
-        }],
-        &[],
-    )
-    .unwrap();
-    let message = signed(&recovery.event, &[(&paper, 0, Some(1))]);
-    let message = receipted(message, &kel.witnesses(), &alice.two());
-    assert!(kel.ask(&recovery.establishment(message)).is_ok());
+        let kel = committing(&mldsa);
+        let rotation = drafted(&kel, &mldsa).unwrap();
+        let accepted = given(&kel, &rotation.event, &rotation.roles, &mldsa);
+        assert!(kel.ask(&accepted).is_ok(), "{party}");
+
+        // The same rotation, moved onto the KEL that commits the other key.
+        let kel = committing(other);
+        assert_eq!(
+            drafted(&kel, other),
+            Err(draft::Refused::Rule(Rule::KeyType)),
+            "{party}"
+        );
+        let event = changed(&rotation.event, |draft| {
+            draft.prior = Some(kel.state().key_state().said().clone());
+            draft.keys[1] = other.public();
+        });
+        let moved = given(&kel, &event, &rotation.roles, other);
+        assert_eq!(refused(&kel, &moved), Rule::KeyType, "{party}");
+    }
 }
 
-/// Lists of 3, 4 and 5 witnesses under a majority are accepted by the rules before receipts,
-/// and a P-256 witness under `1AAI` beside 2 under `B`. Refused: a threshold of every witness,
-/// a threshold of 1, a list cut to 2, and a witness under a transferable code, which `kerita`
-/// accepts.
+/// Lists of 3, 4 and 5 witnesses under a majority are accepted by the rules before receipts.
+/// Refused: a threshold of every witness, a threshold of 1, a list cut to 2, and, each of which
+/// `kerita` accepts, a witness under the transferable ML-DSA-65 code and one under a
+/// non-transferable Ed25519 or P-256 key.
 #[test]
 fn an_event_lists_three_witnesses_under_a_majority() {
     let alice = Alice::new();
@@ -664,14 +674,15 @@ fn an_event_lists_three_witnesses_under_a_majority() {
         refused(Rule::WitnessThreshold)
     );
     assert_eq!(asked(&[], &tellipod[2..], 2), refused(Rule::Witnesses));
-    let transferable = alice.company[0].coded("D");
-    assert_eq!(
-        asked(&[transferable], &tellipod[2..], 2),
-        refused(Rule::TransferableWitness)
-    );
     assert_eq!(asked(&company[..1], &tellipod[2..], 2), Ok(3));
-    let p256 = P256Key::new("company-witness-0").coded("1AAI");
-    assert_eq!(asked(&[p256], &tellipod[2..], 2), Ok(3));
+    for other in [
+        alice.company[0].coded("2AAE"),
+        EdKey::new("company-witness-1").coded("B"),
+        P256Key::new("company-witness-1").coded("1AAI"),
+    ] {
+        let answer = asked(core::slice::from_ref(&other), &tellipod[2..], 2);
+        assert_eq!(answer, refused(Rule::WitnessKeyType), "{}", other.code());
+    }
 }
 
 /// A rotation that passes every rule is answered under the rules before receipts with the

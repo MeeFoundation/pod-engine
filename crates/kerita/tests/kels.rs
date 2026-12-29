@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 const LIMITS: Limits = Limits {
     body: 16_384,
     list: 2_048,
-    attachments: 4_096,
+    attachments: 8_192,
 };
 
 /// One validator's view: each AID's key state and accepted events, and the messages it accepted,

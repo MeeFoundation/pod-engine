@@ -15,7 +15,7 @@ fn key_algorithm(key: &Primitive) -> Option<Algorithm> {
     match key.code() {
         "D" | "B" => Some(Algorithm::Ed25519),
         "1AAJ" | "1AAI" => Some(Algorithm::P256),
-        "2AAE" => Some(Algorithm::MlDsa65),
+        "2AAE" | "2AAD" => Some(Algorithm::MlDsa65),
         _ => None,
     }
 }
@@ -77,36 +77,39 @@ mod tests {
         assert!(!plain_verifies(&p256_key, b"event", &signature));
     }
 
-    /// An ML-DSA-65 signature verifies plain and at any indices under its own key. Refused: over
-    /// other bytes, under another ML-DSA-65 key, and under a key of another algorithm.
+    /// An ML-DSA-65 signature verifies plain and at any indices under its own key, transferable
+    /// and not. Refused: over other bytes, under another ML-DSA-65 key, and under a key of another
+    /// algorithm.
     #[test]
     fn an_mldsa65_signature_verifies_plain_and_indexed() {
         let signer = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&[7; 32].into());
         let signer = signer.expanded_key();
         let raw = signer.sign_deterministic(b"event", &[]).unwrap().encode();
-        let key = Primitive::new("2AAE", &signer.verifying_key().encode()).unwrap();
         let plain = Primitive::new("1AAV", &raw).unwrap();
-        assert!(plain_verifies(&key, b"event", &plain));
-        assert!(!plain_verifies(&key, b"other", &plain));
-        for (index, ondex, code) in [
-            (1, Some(1), "0G"),
-            (1, None, "0H"),
-            (1, Some(2), "3G"),
-            (64, Some(64), "3G"),
-            (64, None, "3H"),
-        ] {
-            let indexed = IndexedSignature::new(&key, index, ondex, &raw).unwrap();
-            assert_eq!(
-                (indexed.code(), indexed.index(), indexed.ondex()),
-                (code, index, ondex)
-            );
-            assert!(indexed_verifies(&key, b"event", &indexed));
-            assert!(!indexed_verifies(&key, b"other", &indexed));
-        }
         let other = ml_dsa::SigningKey::<ml_dsa::MlDsa65>::from_seed(&[8; 32].into());
         let other = other.expanded_key().verifying_key().encode();
-        let other = Primitive::new("2AAE", &other).unwrap();
-        assert!(!plain_verifies(&other, b"event", &plain));
+        for key_code in ["2AAE", "2AAD"] {
+            let key = Primitive::new(key_code, &signer.verifying_key().encode()).unwrap();
+            assert!(plain_verifies(&key, b"event", &plain));
+            assert!(!plain_verifies(&key, b"other", &plain));
+            for (index, ondex, code) in [
+                (1, Some(1), "0G"),
+                (1, None, "0H"),
+                (1, Some(2), "3G"),
+                (64, Some(64), "3G"),
+                (64, None, "3H"),
+            ] {
+                let indexed = IndexedSignature::new(&key, index, ondex, &raw).unwrap();
+                assert_eq!(
+                    (indexed.code(), indexed.index(), indexed.ondex()),
+                    (code, index, ondex)
+                );
+                assert!(indexed_verifies(&key, b"event", &indexed));
+                assert!(!indexed_verifies(&key, b"other", &indexed));
+            }
+            let other = Primitive::new(key_code, &other).unwrap();
+            assert!(!plain_verifies(&other, b"event", &plain));
+        }
         let ed25519 = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
         let ed25519 = Primitive::new("D", ed25519.verifying_key().as_bytes()).unwrap();
         assert!(!plain_verifies(&ed25519, b"event", &plain));

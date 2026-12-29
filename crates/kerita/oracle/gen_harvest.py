@@ -2,8 +2,8 @@
 signatures, counters, events and the KELs keripy's validators were given.
 
 The tests run twice in separate processes and only what both runs recorded is
-kept: a test that draws a random key yields different values each run, and a
-corpus holding them would differ from every regeneration.
+kept: a test that draws a random key or reads today's date yields different
+values each run, and a corpus holding them would differ from every regeneration.
 """
 import hashlib
 import json
@@ -41,10 +41,12 @@ def records(files, rootdir="/opt/keripy"):
     """{node id: [(kind, entry)]}, as both runs of the tests recorded them, and the tests that
     failed in either; pytest's report goes to stderr."""
     runs = []
-    for n in (1, 2):
+    # Time zones 26 hours apart: today's date is never the same in both runs.
+    for n, zone in ((1, "<-12>12"), (2, "<+14>-14")):
         out = f"/tmp/harvest-{n}.json"
         subprocess.run([sys.executable, "-I", os.path.join(os.path.dirname(__file__), "oracle.py"),
-                        "harvest", out, rootdir, *files], check=True, stdout=sys.stderr)
+                        "harvest", out, rootdir, *files], check=True, stdout=sys.stderr,
+                       env={**os.environ, "TZ": zone})
         with open(out, encoding="ascii") as f:
             runs.append(json.load(f))
     failed = sorted({node for run in runs for node in run["failed"]})
@@ -124,7 +126,7 @@ def _readable(event):
     return (event["kind"] == "CESR" and event["pvrsn"] == "2.0" and event["gvrsn"] == "2.0"
             and event["ilk"] in ILKS and _sad_codes(sad) <= corpus.MATTER
             and all(_threshold_ok(sad[f]) for f in ("kt", "nt") if f in sad)
-            and _seals_ok(sad))
+            and _seals_ok(sad) and _aids_ok(sad))
 
 
 def _seals_ok(sad):
@@ -132,6 +134,13 @@ def _seals_ok(sad):
     seals = sad.get("a", [])
     return isinstance(seals, list) and all(
         isinstance(s, dict) and set(s) in ({"d"}, {"i", "s", "d"}) for s in seals)
+
+
+def _aids_ok(sad):
+    """No AID of the event's own, its delegator or a key event seal is a key the crate reads in
+    a list alone."""
+    aids = [sad.get("i"), sad.get("di"), *(s.get("i") for s in sad.get("a", []))]
+    return corpus.KEYS_ALONE.isdisjoint(_code(a) for a in aids if a)
 
 
 def _event_vectors(recorded):
@@ -251,7 +260,7 @@ def _step_in_subset(step):
     sigs = [*step["sigs"], *step["wigs"]]
     return (step["event"].startswith("-F") and sad.get("v", "").startswith("KERICAACAA")
             and sad.get("t") in ILKS and _sad_codes(sad) <= corpus.MATTER and _seals_ok(sad)
-            and traits <= allowed
+            and _aids_ok(sad) and traits <= allowed
             and all(_threshold_ok(sad[f]) for f in ("kt", "nt") if f in sad)
             and all(_indexer_code(s) in corpus.INDEXER for s in sigs))
 

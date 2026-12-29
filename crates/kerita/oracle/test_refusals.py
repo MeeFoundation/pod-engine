@@ -171,6 +171,34 @@ def test_rotation_of_a_non_transferable_aid():
         kels.give(kevery, kels.Event(rot1, [THIEF.sign(rot1.raw, index=0, only=True)]))
 
 
+def test_aid_under_an_mldsa_key():
+    """An inception whose AID is its ML-DSA-65 key, transferable or not: keripy reads the event
+    and fails to store the AID, longer than a key of its database."""
+    for transferable, code in ((True, MtrDex.MLDSA_65), (False, MtrDex.MLDSA_65N)):
+        owner = kels.mldsa("mldsa-aid", transferable=transferable)
+        following = [kels.dig(kels.mldsa("mldsa-aid-next"))] if transferable else []
+        icp = eventing.incept(keys=[kels.key(owner)], ndigs=following, code=code, **kels.V2)
+        with kels.validator("mldsa-aid") as kevery:
+            kels.give(kevery, kels.Event(icp, [owner.sign(icp.raw, index=0)]))
+            assert not kevery.kevers
+
+
+def test_delegator_under_an_mldsa_key():
+    """A delegated inception whose delegator's AID is an ML-DSA-65 key."""
+    keys = [kels.p256(f"mldsa-delegate-{n}") for n in range(2)]
+    parse(eventing.delcept(keys=[kels.key(keys[0])], ndigs=[kels.dig(keys[1])],
+                           delpre=kels.key(kels.mldsa("mldsa-aid")), **kels.V2).raw)
+
+
+def test_seal_of_an_event_of_an_mldsa_aid():
+    """An inception anchoring a key event seal whose AID is an ML-DSA-65 key."""
+    said = Diger(ser=b"sealed", code=MtrDex.Blake3_256).qb64
+    keys = [kels.p256(f"mldsa-seal-{n}") for n in range(2)]
+    parse(eventing.incept(keys=[kels.key(keys[0])], ndigs=[kels.dig(keys[1])],
+                          data=[dict(i=kels.key(kels.mldsa("mldsa-aid")), s="0", d=said)],
+                          code=MtrDex.Blake3_256, **kels.V2).raw)
+
+
 B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 

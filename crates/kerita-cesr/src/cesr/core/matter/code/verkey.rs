@@ -29,6 +29,8 @@ pub enum VerKeyCode {
     ECDSA256r1N,
     /// ML-DSA-65 transferable public key.
     MLDSA65,
+    /// ML-DSA-65 non-transferable public key.
+    MLDSA65N,
 }
 
 impl VerKeyCode {
@@ -62,6 +64,7 @@ impl CesrCode for VerKeyCode {
             Self::ECDSA256r1 => MatterCode::ECDSA256r1,
             Self::ECDSA256r1N => MatterCode::ECDSA256r1N,
             Self::MLDSA65 => MatterCode::MLDSA65,
+            Self::MLDSA65N => MatterCode::MLDSA65N,
         }
     }
 
@@ -76,6 +79,7 @@ impl CesrCode for VerKeyCode {
             Self::ECDSA256r1 => "1AAJ",
             Self::ECDSA256r1N => "1AAI",
             Self::MLDSA65 => "2AAE",
+            Self::MLDSA65N => "2AAD",
         }
     }
 }
@@ -94,6 +98,7 @@ impl TryFrom<MatterCode> for VerKeyCode {
             MatterCode::ECDSA256r1 => Ok(Self::ECDSA256r1),
             MatterCode::ECDSA256r1N => Ok(Self::ECDSA256r1N),
             MatterCode::MLDSA65 => Ok(Self::MLDSA65),
+            MatterCode::MLDSA65N => Ok(Self::MLDSA65N),
             _ => Err(ValidationError::UnknownMatterCode(code.to_string())),
         }
     }
@@ -122,6 +127,7 @@ mod tests {
             (VerKeyCode::ECDSA256r1, MatterCode::ECDSA256r1),
             (VerKeyCode::ECDSA256r1N, MatterCode::ECDSA256r1N),
             (VerKeyCode::MLDSA65, MatterCode::MLDSA65),
+            (VerKeyCode::MLDSA65N, MatterCode::MLDSA65N),
         ];
         for (vk, mc) in codes {
             assert_eq!(vk.to_matter_code(), mc);

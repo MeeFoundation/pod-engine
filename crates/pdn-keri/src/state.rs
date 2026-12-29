@@ -279,7 +279,7 @@ mod tests {
             record_key: RecordKey::new(&public(&key("record"))).unwrap(),
             recovery: Vec::new(),
             witnesses: ["w1", "w2", "w3"]
-                .map(|w| Primitive::new("B", blake3::hash(w.as_bytes()).as_bytes()).unwrap())
+                .map(|w| Primitive::new("2AAD", public(&key(w)).raw()).unwrap())
                 .to_vec(),
         })
         .unwrap();
