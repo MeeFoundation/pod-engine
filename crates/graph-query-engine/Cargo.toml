@@ -20,11 +20,11 @@ serde_json = "1"
 time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 uuid = { version = "1", features = ["v4"] }
 tracing = { workspace = true }
-# LadybugDB, the graph database. This crate alone depends on it. 0.22.1, the
-# first with its vector extension buildable into the engine for Android.
+# LadybugDB, the graph database. This crate alone depends on it. No release
+# before 0.22.1 builds its vector extension into the engine for Android.
 # Pinned exactly: the engine it links is MeeFoundation/ladybug's release for
 # this version, which .cargo/config.toml names, and the two move together.
-lbug = "=0.22.1"
+lbug = "=0.24.1"
 
 [dev-dependencies]
 graph-query-engine = { path = ".", features = ["test-util"] }

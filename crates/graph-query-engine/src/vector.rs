@@ -103,17 +103,23 @@ fn built(conn: &Connection<'_>) -> GraphResult<bool> {
     let rows = conn
         .query("CALL SHOW_INDEXES() RETURN index_name;")
         .map_err(unavailable)?;
-    Ok(rows.into_iter().any(|r| text(r.first()) == INDEX_NAME))
+    for row in rows {
+        if text(row.map_err(unavailable)?.first()) == INDEX_NAME {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn meta(conn: &Connection<'_>, name: &str) -> GraphResult<Option<String>> {
     let mut query = conn
         .prepare("MATCH (m:IndexMeta) WHERE m.name = $name RETURN m.value;")
         .map_err(unavailable)?;
-    let rows = conn
+    let mut rows = conn
         .execute(&mut query, vec![("name", Lv::String(name.to_owned()))])
         .map_err(unavailable)?;
-    Ok(rows.into_iter().next().and_then(|r| match r.first() {
+    let row = rows.next().transpose().map_err(unavailable)?;
+    Ok(row.and_then(|r| match r.first() {
         Some(Lv::String(v)) => Some(v.clone()),
         _ => None,
     }))
@@ -218,8 +224,9 @@ impl VectorIndex {
         let tables: Vec<String> = conn
             .query("CALL show_tables() RETURN name;")
             .map_err(unavailable)?
-            .map(|r| text(r.first()))
-            .collect();
+            .map(|r| r.map(|r| text(r.first())))
+            .collect::<Result<_, _>>()
+            .map_err(unavailable)?;
         if !["IndexMeta", "Chunk"]
             .iter()
             .all(|t| tables.iter().any(|n| n == t))
@@ -241,6 +248,7 @@ impl VectorIndex {
         let entries: HashMap<String, Entry> = rows
             .into_iter()
             .map(|r| {
+                let r = r.map_err(unavailable)?;
                 let entry = Entry {
                     id: text(r.first()),
                     partition: text(r.get(1)),
@@ -248,9 +256,9 @@ impl VectorIndex {
                     reference: text(r.get(3)),
                     text: text(r.get(4)),
                 };
-                (entry.id.clone(), entry)
+                Ok::<_, GraphError>((entry.id.clone(), entry))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         let indexed = built(&conn)?;
         Ok(Some((entries, indexed)))
     }
@@ -449,6 +457,7 @@ impl VectorIndex {
         let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
         let mut out = Vec::new();
         for row in rows {
+            let row = row.map_err(unavailable)?;
             let (Some(Lv::String(id)), Some(distance)) = (row.first(), row.get(1)) else {
                 continue;
             };

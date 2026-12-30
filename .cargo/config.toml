@@ -10,4 +10,4 @@
 # archive for the build machine; releases there are immutable.
 [env]
 LBUG_GITHUB_REPOSITORY = "MeeFoundation/ladybug"
-LBUG_VERSION = "0.22.1-mee.1"
+LBUG_VERSION = "0.24.1-mee.1"

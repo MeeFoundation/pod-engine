@@ -172,7 +172,7 @@ pub(crate) fn run(
         .map(|(k, v)| (k.as_str(), v.clone()))
         .collect();
     let result = conn.execute(&mut statement, borrowed).map_err(db_err)?;
-    Ok(result.collect())
+    result.collect::<Result<_, _>>().map_err(|e| e.to_string())
 }
 
 fn exec(
